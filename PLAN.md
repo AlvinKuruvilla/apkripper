@@ -1,0 +1,81 @@
+# apkripper
+
+Rust command for REMnux. Reads hostile APKs and prints facts and locations: no explanations, no score, no family name.
+
+## Existing tools on REMnux
+These are not rebuilt.
+- DroidLysis: about 100 behaviour patterns (SMS, accessibility, emulator checks) and SDK filtering. It takes its code and manifest from apktool, or its code from baksmali if apktool fails. It flags an APK as packed only from its main activity.
+- APKiD: packers, obfuscators, compilers.
+
+## Measurements
+Taken on 2026-12-28 on 102 APKs: TrickMo, SpyNote, TeaBot, Hook, Konfety, Godfather and two published BadPack-style samples. They do not describe Android malware in general.
+- Hidden code: 55 APKs have a dex and name manifest classes that no dex contains. In 50 of them exactly one manifest class is present.
+- DroidLysis flags 26 of those 55 as packed and misses 28. It gave no report for one. It flagged none of the 40 it reported on where every class is present.
+- Manifest readable without repair: apk-info 101, apkInspector 100, jadx 99, apktool 47.
+- apktool after repair: 77 with MalFixer, 71 with `apk-info repack`, 90 with either.
+- The 12 left: 8 made-up resource type names, 2 duplicate manifest attributes, 2 other damage.
+- Native code in `lib/`: 6 APKs, 1 of them ARM-only.
+
+## Parser crate
+`apkscope` 0.3.0 (Apache-2.0), pinned to the exact version, for the zip, manifest, resource table, signatures and dex. apk-info is not a dependency.
+
+On the 102 APKs, measured on 2026-12-28:
+- It reads the same 101 manifests as apk-info, and finds the same 55 APKs with hidden code as the measurement above.
+- It took 8 seconds for all 102, with no panics.
+- Each of the 54 APKs that apk-info calls tampered gets at least one note from it. It has no note for three things apk-info names: an entry path that runs through a file, a wrong resource package header size, and a wrong string count. `apkripper` checks those three itself.
+- Its `GapBetweenEntries` and `PrefixData` notes also appear on 6 APKs that apk-info calls clean, so neither counts as tampering alone.
+- The manifest must be read with `Zip::read_as`, which reads an entry as Android does. `Zip::read` returned no bytes or cut the manifest short on 12 of the 102.
+
+Dex parsing compared on harmless files:
+
+| crate | valid files | damaged files | result |
+|---|---|---|---|
+| `apkscope` | same counts as baksmali | no panics, slowest 50 ms, 85% of classes kept | chosen |
+| `asc-dex` | same counts as baksmali | stalls for 27 s on one file, in its exception handler parser | rejected |
+| `libpokedex` | same classes, methods, strings and calls | refuses 85% of them | rejected |
+
+- `apkscope` stalled for 70 s on one damaged file until the caller limited the work per file. `apkripper` stops at one instruction per 2 bytes of dex and one method per 16 bytes, and reports that it stopped.
+- `apkscope` refuses a dex with an unknown version number. `apkripper` reports that as a finding.
+- Risk: the crate was first published on 2026-12-01 and has one author. If it is abandoned, fork it.
+
+## v1: code locations
+- `pkg`, `signer`, `tamper`: from `apkscope`, with the three extra tampering checks
+- `entry`: components in start order, each with its dex or `MISSING`. When only a few are present, they are listed first as the likely unpacker. An `activity-alias` has no class of its own, so its target activity is checked instead. Also reports when there is no launcher activity, and marks which of any duplicate attributes Android uses.
+- `payload`: high-entropy or embedded files in assets, `res/raw`, native libraries and nested APKs
+- `loader`: methods that call a class loader, `System.load` or a `PackageInstaller` session, and the asset names they use
+- `--json`
+
+## v2: payload decryption and bot analysis
+- `--decrypt`: XOR, RC4 and AES. Tries keys from string constants, small files in the APK, SHA-1 or SHA-256 of asset names, and the signing certificate. A result counts only if it is a valid dex, zip or ELF; triage then runs on it.
+- `cmds`: methods with at least 10 `String.equals` or `HashMap.put` calls on constant strings, most strings first, with their strings. Known libraries are skipped. Outside those, `equals` matches 53 of the 102 APKs and `HashMap.put` 7. Many `equals` matches are `onAccessibilityEvent`, which may be screen text and not commands. The paper's other three rules (string arrays, static fields, instance fields) are left out: on the clean F-Droid app they match 66, 111 and 9 methods, and `equals` matches 1. Rules from JunWei Song, "Hunting potential C2 commands in Android malware via Smali string comparison and control flow analysis", Virus Bulletin 2025: <https://www.virusbulletin.com/uploads/pdf/conference/vb2025/papers/Hunting-potential-C2-commands-in-Android-malware-via-Smali-string-comparison-and-control-flow-analysis.pdf>
+- `strdec`: likely string decoders, being methods that take a string or bytes, return a string and have many callers
+- `net` and `tags`: URLs, WebSocket hosts, Telegram dead drops, build and campaign tags
+- `diff a.apk b.apk`: classes, commands, assets, signer, servers
+
+## Runtime and network analysis
+A separate `lab` command on a disposable Android box. `apkripper` itself never runs a sample and needs no device. REMnux never runs samples either.
+- Input: `hooks.json`, written by `apkripper`, with the loader, crypto and decoder methods to hook
+- Output, in the case's `dynamic/`: each dex as it loads, keys, decoded strings and the packet capture. `apkripper` then runs on each dumped dex.
+- Network: the box routes to INetSim on REMnux, as designed for the Windows box. This shows C2 hosts and the first message sent. Server replies and downloaded stages are out of reach, because the lab has no internet.
+- Trial, after v1: three packed samples from the 102, on the Android emulator on an x86 instance with nested virtualization. The instance is terminated after each run.
+- Fallback: Redroid on a Graviton instance, if the hidden payloads turn out to need ARM. Redroid runs ARM code natively but shares the host's kernel.
+- Unknown until the trial: how many samples detect the emulator, and how many payloads contain ARM code.
+
+## Later
+- `--fix out.apk`: repair zip, manifest and resource table, then decode the result again. MalFixer and `apk-info repack` already cover most files. Test apktool 3.0.3 on the 8 with made-up type names first.
+- Run the sample's own string and payload decoders in a small Dalvik interpreter. Dropped if the runtime trial dumps the payloads.
+- `native`: JNI methods matched to `.so` exports
+- `framework`: Flutter, Hermes, Unity or MAUI, and the file that holds the code
+- `xref`, `--jadx`, `--yara`, `--frida`
+
+## Releases
+- This repository is public on GitHub. Each tagged release has a static `x86_64-unknown-linux-musl` binary and its SHA-256.
+- malware-lab downloads a pinned release and checks the hash, as planned for `ps-format`. `lab tools` installs it until `lab sync` exists.
+- No samples in the repository. Test APKs are harmless ones.
+
+## Checks
+- apk-info's 42 anomaly test APKs run on the Mac. Real samples run only on REMnux.
+- v1 finds the same 55 APKs with hidden code as the measurement above, and is compared with DroidLysis on all 102.
+
+## To decide
+- Bugs found in `apkscope`, apk-info or MalFixer: report upstream, and fix them there where that is less work.
