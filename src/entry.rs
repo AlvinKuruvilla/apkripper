@@ -47,6 +47,7 @@ pub enum Role {
     Application,
     Provider,
     Launcher,
+    Info,
     Activity,
     Service,
     Receiver,
@@ -59,6 +60,7 @@ impl Role {
             Role::Application => "application",
             Role::Provider => "provider",
             Role::Launcher => "launcher",
+            Role::Info => "info",
             Role::Activity => "activity",
             Role::Service => "service",
             Role::Receiver => "receiver",
@@ -132,9 +134,8 @@ fn component_row<'a>(
         kind => anyhow::bail!("component kind {kind:?} is not supported"),
     };
     if role == Role::Activity {
-        match is_launcher(component) {
-            Ok(true) => role = Role::Launcher,
-            Ok(false) => {}
+        match activity_role(component) {
+            Ok(activity) => role = activity,
             // Damaged intent filters do not stop the activity from being listed.
             Err(e) => problems.push(format!("AndroidManifest.xml: {e:#}")),
         }
@@ -206,23 +207,39 @@ fn class_name<'a>(
 
 /// Whether the home screen shows this activity: one intent filter has both the
 /// `MAIN` action and a launcher category. `LEANBACK_LAUNCHER` is the one for TVs.
-fn is_launcher(component: &Component<'_, '_>) -> Result<bool> {
+/// Classifies an activity by the categories in its `MAIN` intent filters:
+///
+/// - `Launcher` if it has `LAUNCHER` or `LEANBACK_LAUNCHER`, so the home screen
+///   of a phone or a TV shows an icon for it.
+/// - `Info` if it has `INFO` and neither of those. It has no icon, but another
+///   app, such as the dropper that installed this one, can open it with
+///   `getLaunchIntentForPackage`, which tries `INFO` before `LAUNCHER`:
+///   <https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/app/ApplicationPackageManager.java#297>
+/// - `Activity` otherwise.
+fn activity_role(component: &Component<'_, '_>) -> Result<Role> {
+    let mut role = Role::Activity;
     for filter in component.intent_filters() {
         let filter = filter.context("read an intent filter")?;
         let main = filter
             .actions()
             .flatten()
             .any(|a| lite_text(&a).eq_str("android.intent.action.MAIN"));
-        let shown = filter.categories().flatten().any(|c| {
-            let name = lite_text(&c);
-            name.eq_str("android.intent.category.LAUNCHER")
+        if !main {
+            continue;
+        }
+        for category in filter.categories().flatten() {
+            let name = lite_text(&category);
+            if name.eq_str("android.intent.category.LAUNCHER")
                 || name.eq_str("android.intent.category.LEANBACK_LAUNCHER")
-        });
-        if main && shown {
-            return Ok(true);
+            {
+                return Ok(Role::Launcher);
+            }
+            if name.eq_str("android.intent.category.INFO") {
+                role = Role::Info;
+            }
         }
     }
-    Ok(false)
+    Ok(role)
 }
 
 /// Fills in the dex that defines each class. When several define it, Android

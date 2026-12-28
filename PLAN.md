@@ -40,7 +40,7 @@ Dex parsing compared on harmless files:
 
 ## v1: code locations
 - `pkg`, `signer`, `tamper`: from `apkscope`, with the three extra tampering checks
-- `entry`: components in start order, each with its dex or `MISSING`. When only a few are present, they are listed first as the likely unpacker. An `activity-alias` has no class of its own, so its target activity is checked instead. Also reports when there is no launcher activity, and marks which of any duplicate attributes Android uses.
+- `entry`: components in start order, each with its dex or `MISSING`. When only a few are present, they are listed first as the likely unpacker. An `activity-alias` has no class of its own, so its target activity is checked instead. Also reports when there is no launcher activity, marks an activity that only other apps can open (`info`, no icon), and marks which of any duplicate attributes Android uses.
 - `payload`: high-entropy or embedded files in assets, `res/raw`, native libraries and nested APKs
 - `loader`: methods that call a class loader, `System.load` or a `PackageInstaller` session, and the asset names they use
 - `--json`
