@@ -1,0 +1,280 @@
+//! Finds the dex that defines each class named in the manifest.
+//!
+//! A packer moves an app's real classes out of the APK's dex files and loads
+//! them at run time, but the manifest still has to name them. A class that is
+//! in the manifest and in no dex therefore suggests a packed app. In a packed
+//! app, the manifest classes that a dex still defines usually belong to the
+//! unpacker.
+
+use std::{cmp::Reverse, collections::HashMap};
+
+use anyhow::{Context, Result};
+use apkscope::{
+    Apk, Dex, Manifest,
+    manifest::{Component, ComponentKind, Item, Read, attr, lite_text},
+    zip::AndroidReader,
+};
+
+use crate::apk::{self, Resources};
+
+pub struct Entry {
+    pub components: Vec<Row>,
+    /// What could not be read. A class shown as missing may be in there.
+    pub problems: Vec<String>,
+}
+
+pub struct Row {
+    pub role: Role,
+    pub class: String,
+    /// The dex that defines the class, or `None` if no readable dex does.
+    pub dex: Option<String>,
+    /// The `<activity-alias>` that names this class as its target.
+    pub alias: Option<String>,
+    pub disabled: bool,
+    /// Further attributes on the same element with the resource ID that
+    /// `class` was read from. Android uses the first; other tools may show one
+    /// of these.
+    pub ignored_names: Vec<String>,
+}
+
+/// What a class is to Android. The order is the order a cold start from the
+/// home screen runs them in, and `read` sorts by it. The kinds from `Activity`
+/// on start only on request (an intent or a bind), so each kind keeps manifest
+/// order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Factory,
+    Application,
+    Provider,
+    Launcher,
+    Activity,
+    Service,
+    Receiver,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Factory => "factory",
+            Role::Application => "application",
+            Role::Provider => "provider",
+            Role::Launcher => "launcher",
+            Role::Activity => "activity",
+            Role::Service => "service",
+            Role::Receiver => "receiver",
+        }
+    }
+}
+
+pub fn read<'a>(apk: &Apk<'a>, manifest: &Manifest<'_, 'a>, resources: &Resources<'a>) -> Entry {
+    let mut entry = Entry {
+        components: Vec::new(),
+        problems: Vec::new(),
+    };
+    let app = match manifest.application() {
+        Ok(Some(app)) => app,
+        Ok(None) => {
+            entry.problems.push("no <application>".into());
+            return entry;
+        }
+        Err(e) => {
+            entry.problems.push(format!("AndroidManifest.xml: {e}"));
+            return entry;
+        }
+    };
+
+    // Android starts providers by descending initOrder, so each row carries it
+    // as a sort key. It is 0 for every other role.
+    let mut rows: Vec<(i32, Row)> = Vec::new();
+    for (role, id) in [
+        (Role::Factory, attr::APP_COMPONENT_FACTORY),
+        (Role::Application, attr::NAME),
+    ] {
+        match row(role, &app.item, id, resources) {
+            Ok(row) => rows.extend(row.map(|row| (0, row))),
+            Err(e) => entry.problems.push(format!("AndroidManifest.xml: {e:#}")),
+        }
+    }
+    for component in app.components() {
+        // A manifest cut off half way still names the components before the cut.
+        let component = match component {
+            Ok(component) => component,
+            Err(e) => {
+                let problem = format!("AndroidManifest.xml: {e}; later components unread");
+                entry.problems.push(problem);
+                break;
+            }
+        };
+        match component_row(&component, resources, &mut entry.problems) {
+            Ok(row) => rows.extend(row),
+            Err(e) => entry.problems.push(format!("AndroidManifest.xml: {e:#}")),
+        }
+    }
+    rows.sort_by_key(|(init_order, row)| (row.role, Reverse(*init_order)));
+    entry.components = rows.into_iter().map(|(_, row)| row).collect();
+
+    locate(apk, &mut entry);
+    entry
+}
+
+fn component_row<'a>(
+    component: &Component<'_, 'a>,
+    resources: &Resources<'a>,
+    problems: &mut Vec<String>,
+) -> Result<Option<(i32, Row)>> {
+    // An alias has no class of its own. Android starts its target.
+    let (mut role, id) = match component.kind() {
+        ComponentKind::Activity => (Role::Activity, attr::NAME),
+        ComponentKind::ActivityAlias => (Role::Activity, attr::TARGET_ACTIVITY),
+        ComponentKind::Service => (Role::Service, attr::NAME),
+        ComponentKind::Receiver => (Role::Receiver, attr::NAME),
+        ComponentKind::Provider => (Role::Provider, attr::NAME),
+        kind => anyhow::bail!("component kind {kind:?} is not supported"),
+    };
+    if role == Role::Activity {
+        match is_launcher(component) {
+            Ok(true) => role = Role::Launcher,
+            Ok(false) => {}
+            // Damaged intent filters do not stop the activity from being listed.
+            Err(e) => problems.push(format!("AndroidManifest.xml: {e:#}")),
+        }
+    }
+    let Some(mut row) = row(role, &component.item, id, resources)? else {
+        return Ok(None);
+    };
+    if component.kind() == ComponentKind::ActivityAlias {
+        row.alias = class_name(&component.item, attr::NAME, resources)?;
+    }
+    let enabled = component.item.get(attr::ENABLED, resources);
+    row.disabled = enabled.context("read android:enabled")?.get_boolean() == Read::Value(false);
+
+    let mut init_order = 0;
+    if role == Role::Provider {
+        let value = component.item.get(attr::INIT_ORDER, resources);
+        if let Read::Value(order) = value.context("read android:initOrder")?.get_int() {
+            init_order = order;
+        }
+    }
+    Ok(Some((init_order, row)))
+}
+
+fn row<'a>(
+    role: Role,
+    item: &Item<'_, 'a>,
+    id: u32,
+    resources: &Resources<'a>,
+) -> Result<Option<Row>> {
+    let Some(class) = class_name(item, id, resources)? else {
+        return Ok(None);
+    };
+    let same_id = item
+        .element
+        .attributes()
+        .flatten()
+        .filter(|a| a.resource_id().is_some_and(|found| found.0 == id));
+    let ignored_names = same_id
+        .skip(1)
+        .map(|a| {
+            let mut name = String::new();
+            lite_text(&a)
+                .write(&mut name)
+                .expect("writing to a String cannot fail");
+            name
+        })
+        .collect();
+    Ok(Some(Row {
+        role,
+        class,
+        dex: None,
+        alias: None,
+        disabled: false,
+        ignored_names,
+    }))
+}
+
+fn class_name<'a>(
+    item: &Item<'_, 'a>,
+    id: u32,
+    resources: &Resources<'a>,
+) -> Result<Option<String>> {
+    let mut name = String::new();
+    let found = item
+        .write_class_name(id, resources, &mut name)
+        .context("read a class name")?;
+    Ok(found.then_some(name))
+}
+
+/// Whether the home screen shows this activity: one intent filter has both the
+/// `MAIN` action and a launcher category. `LEANBACK_LAUNCHER` is the one for TVs.
+fn is_launcher(component: &Component<'_, '_>) -> Result<bool> {
+    for filter in component.intent_filters() {
+        let filter = filter.context("read an intent filter")?;
+        let main = filter
+            .actions()
+            .flatten()
+            .any(|a| lite_text(&a).eq_str("android.intent.action.MAIN"));
+        let shown = filter.categories().flatten().any(|c| {
+            let name = lite_text(&c);
+            name.eq_str("android.intent.category.LAUNCHER")
+                || name.eq_str("android.intent.category.LEANBACK_LAUNCHER")
+        });
+        if main && shown {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Fills in the dex that defines each class. When several define it, Android
+/// uses the first.
+fn locate(apk: &Apk<'_>, entry: &mut Entry) {
+    let mut wanted: HashMap<String, Option<String>> = entry
+        .components
+        .iter()
+        .map(|row| (descriptor(&row.class), None))
+        .collect();
+    let mut found_dex = false;
+    for dex_entry in apk.dex_entries() {
+        found_dex = true;
+        let name = dex_entry.name_str().into_owned();
+        let result = apk::read(apk, &dex_entry, AndroidReader::Extraction)
+            .and_then(|data| search(&data, &name, &mut wanted));
+        if let Err(e) = result {
+            entry.problems.push(format!("{name}: {e:#}"));
+        }
+    }
+    if !found_dex {
+        entry.problems.push("no classes.dex".into());
+    }
+    for row in &mut entry.components {
+        row.dex = wanted.get(&descriptor(&row.class)).cloned().flatten();
+    }
+}
+
+fn search(data: &[u8], name: &str, wanted: &mut HashMap<String, Option<String>>) -> Result<()> {
+    let (dex, _) = Dex::parse_with(data, &apk::limits()).context("parse the header")?;
+    // A valid dex stores each class name once, so all names together are
+    // shorter than the file. A damaged class list can point every class at the
+    // same long string, which would be read once per class.
+    let mut budget = data.len();
+    let mut unreadable = 0_usize;
+    for class in dex.classes() {
+        let Ok(class) = class.descriptor() else {
+            unreadable += 1;
+            continue;
+        };
+        budget = budget
+            .checked_sub(class.raw().len())
+            .context("class names exceed the file size; stopped")?;
+        if let Some(slot) = wanted.get_mut(&*class.to_str_lossy()) {
+            slot.get_or_insert_with(|| name.to_owned());
+        }
+    }
+    anyhow::ensure!(unreadable == 0, "{unreadable} class names unreadable");
+    Ok(())
+}
+
+/// The name of a class inside a dex: `com.example.Main` is `Lcom/example/Main;`.
+fn descriptor(class: &str) -> String {
+    format!("L{};", class.replace('.', "/"))
+}
