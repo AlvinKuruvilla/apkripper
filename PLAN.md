@@ -9,7 +9,7 @@ These are not rebuilt.
 
 ## Measurements
 Taken on 2026-12-28 on 102 APKs: TrickMo, SpyNote, TeaBot, Hook, Konfety, Godfather and two published BadPack-style samples. They do not describe Android malware in general.
-- Hidden code: 55 APKs have a dex and name manifest classes that no dex contains. In 50 of them exactly one manifest class is present.
+- Hidden code: 55 APKs have a dex and name manifest classes that no dex contains. In 50 of them exactly one manifest class is present. In every one at least half are missing.
 - DroidLysis flags 26 of those 55 as packed and misses 28. It gave no report for one. It flagged none of the 40 it reported on where every class is present.
 - Manifest readable without repair: apk-info 101, apkInspector 100, jadx 99, apktool 47.
 - apktool after repair: 77 with MalFixer, 71 with `apk-info repack`, 90 with either.
