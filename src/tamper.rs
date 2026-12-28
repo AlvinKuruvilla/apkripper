@@ -5,7 +5,10 @@
 //! are walked here chunk by chunk, using only the chunk headers, so a file that
 //! `apkscope` refuses to parse is still checked.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
 
 use apkscope::{
     Apk, Axml,
@@ -38,87 +41,111 @@ impl Tricks {
     }
 }
 
-/// A damaged file, or several less important ones with the same damage.
+/// A damaged file, or several with the same damage.
 pub struct Row {
+    /// The name of the first file.
     pub name: String,
-    /// How many files the row stands for.
     pub files: usize,
     pub tricks: Tricks,
+    /// What to call the files when there are several.
+    pub plural: &'static str,
+}
+
+/// Damaged files, one row for each set of damage.
+struct Groups {
+    plural: &'static str,
+    rows: BTreeMap<Vec<&'static str>, Row>,
+}
+
+impl Groups {
+    fn new(plural: &'static str) -> Self {
+        let rows = BTreeMap::new();
+        Groups { plural, rows }
+    }
+
+    fn add(&mut self, name: &str, tricks: Tricks) {
+        if tricks.0.is_empty() {
+            return;
+        }
+        let labels = tricks.0.iter().map(|trick| trick.label).collect();
+        self.rows
+            .entry(labels)
+            .and_modify(|row| row.files += 1)
+            .or_insert_with(|| Row {
+                name: name.to_owned(),
+                files: 1,
+                tricks,
+                plural: self.plural,
+            });
+    }
+
+    /// The rows, largest group first.
+    fn into_rows(self) -> Vec<Row> {
+        let mut rows: Vec<Row> = self.rows.into_values().collect();
+        rows.sort_by_key(|row| Reverse(row.files));
+        rows
+    }
 }
 
 const MANIFEST: &str = "AndroidManifest.xml";
 const RESOURCES: &str = "resources.arsc";
 
 /// Lists the damaged files: the zip itself, the manifest, the resource table,
-/// each dex, then the other files grouped by damage, largest group first.
+/// the dex files, then the other files. Dex files with the same damage share a
+/// row. Other files with the same damage share one too.
 pub fn read(
     apk: &Apk<'_>,
     manifest: Option<&[u8]>,
     document: Option<&Axml<'_>>,
     table: Option<&[u8]>,
 ) -> Vec<Row> {
-    let mut main = BTreeMap::from([
-        (MANIFEST.to_owned(), Tricks::default()),
-        (RESOURCES.to_owned(), Tricks::default()),
-    ]);
-    main.extend(
-        apk.dex_entries()
-            .map(|entry| (entry.name_str().into_owned(), Tricks::default())),
-    );
-
+    let zip = apk.zip();
+    let parents = files_used_as_folders(zip);
+    let dex_names: HashSet<_> = apk.dex_entries().map(|entry| entry.name_str()).collect();
+    let mut manifest_tricks = Tricks::default();
+    let mut table_tricks = Tricks::default();
+    let mut dex_files = Groups::new("dex files");
     // Samples can hold thousands of decoy files, so the others are grouped.
-    let mut others: BTreeMap<Vec<&'static str>, Row> = BTreeMap::new();
-    let parents = files_used_as_folders(apk.zip());
-    for entry in apk.zip().entries() {
+    let mut others = Groups::new("other files");
+    for entry in zip.entries() {
         let name = entry.name_str();
-        if let Some(tricks) = main.get_mut(name.as_ref()) {
-            check_entry(&entry, &parents, tricks);
-            continue;
+        match name.as_ref() {
+            MANIFEST => check_entry(&entry, &parents, &mut manifest_tricks),
+            RESOURCES => check_entry(&entry, &parents, &mut table_tricks),
+            _ => {
+                let mut tricks = Tricks::default();
+                check_entry(&entry, &parents, &mut tricks);
+                if dex_names.contains(&name) {
+                    dex_files.add(&name, tricks);
+                } else {
+                    others.add(&name, tricks);
+                }
+            }
         }
-        let mut tricks = Tricks::default();
-        check_entry(&entry, &parents, &mut tricks);
-        if tricks.0.is_empty() {
-            continue;
-        }
-        let labels = tricks.0.iter().map(|trick| trick.label).collect();
-        others
-            .entry(labels)
-            .and_modify(|row| row.files += 1)
-            .or_insert_with(|| Row {
-                name: name.into_owned(),
-                files: 1,
-                tricks,
-            });
     }
 
-    let mut tricks = main.remove(MANIFEST).unwrap_or_default();
     if let Some(data) = manifest {
-        check_manifest(data, &mut tricks);
+        check_manifest(data, &mut manifest_tricks);
     }
     if let Some(document) = document {
-        check_names(document, &mut tricks);
+        check_names(document, &mut manifest_tricks);
     }
-    let mut files = vec![("zip".to_owned(), check_zip(apk.zip()))];
-    files.push((MANIFEST.to_owned(), tricks));
-    let mut tricks = main.remove(RESOURCES).unwrap_or_default();
     if let Some(data) = table {
-        check_table(data, &mut tricks);
+        check_table(data, &mut table_tricks);
     }
-    files.push((RESOURCES.to_owned(), tricks));
-    files.extend(main);
 
-    let mut rows: Vec<Row> = files
-        .into_iter()
-        .filter(|(_, tricks)| !tricks.0.is_empty())
-        .map(|(name, tricks)| Row {
-            name,
-            files: 1,
-            tricks,
-        })
-        .collect();
-    let mut others: Vec<Row> = others.into_values().collect();
-    others.sort_by_key(|row| std::cmp::Reverse(row.files));
-    rows.extend(others);
+    let mut rows = Vec::new();
+    for (name, tricks) in [
+        ("zip", check_zip(zip)),
+        (MANIFEST, manifest_tricks),
+        (RESOURCES, table_tricks),
+    ] {
+        let mut single = Groups::new("");
+        single.add(name, tricks);
+        rows.extend(single.into_rows());
+    }
+    rows.extend(dex_files.into_rows());
+    rows.extend(others.into_rows());
     rows
 }
 

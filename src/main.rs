@@ -7,6 +7,7 @@ mod apk;
 mod entry;
 mod pkg;
 mod safe;
+mod signer;
 mod tamper;
 
 use std::{
@@ -65,6 +66,7 @@ fn report(data: &[u8]) -> Result<String> {
         config: Config::default(),
     };
 
+    let signer = signer::read(&apk);
     let manifest = apk.manifest_entry().context("find AndroidManifest.xml")?;
     let manifest = apk::read(&apk, &manifest, AndroidReader::Resources);
     let document = match &manifest {
@@ -78,9 +80,13 @@ fn report(data: &[u8]) -> Result<String> {
     match parsed {
         Ok(parsed) => {
             write_pkg(&mut out, &pkg::read(&parsed, &resources))?;
+            write_signer(&mut out, &signer)?;
             write_entry(&mut out, &entry::read(&apk, &parsed, &resources))?;
         }
-        Err(e) => writeln!(out, "problem  {}", Safe(&format!("{e:#}")))?,
+        Err(e) => {
+            writeln!(out, "problem  {}", Safe(&format!("{e:#}")))?;
+            write_signer(&mut out, &signer)?;
+        }
     }
 
     let table = table_bytes.as_ref().ok().and_then(Option::as_deref);
@@ -92,6 +98,26 @@ fn report(data: &[u8]) -> Result<String> {
     Ok(out)
 }
 
+fn write_signer(out: &mut String, signer: &signer::Signer) -> fmt::Result {
+    if signer.certificates.is_empty() {
+        writeln!(out, "signer   none")?;
+    }
+    for (i, certificate) in signer.certificates.iter().enumerate() {
+        let title = if i == 0 { "signer" } else { "" };
+        let schemes = certificate.schemes.join(" ");
+        write!(out, "{title:7}  {}  {schemes}", certificate.sha256)?;
+        if let Some(key) = certificate.public_key {
+            write!(out, "  public Android key ({key})")?;
+        }
+        let subject = certificate.subject.as_deref().unwrap_or("?");
+        writeln!(out, "\n         {}", Safe(subject))?;
+    }
+    for problem in &signer.problems {
+        writeln!(out, "  problem  {}", Safe(problem))?;
+    }
+    Ok(())
+}
+
 fn write_tamper(out: &mut String, rows: &[tamper::Row]) -> fmt::Result {
     if rows.is_empty() {
         return writeln!(out, "tamper   none");
@@ -100,7 +126,7 @@ fn write_tamper(out: &mut String, rows: &[tamper::Row]) -> fmt::Result {
         let title = if i == 0 { "tamper" } else { "" };
         let name = match row.files {
             1 => Safe(&row.name).to_string(),
-            files => format!("{files} other files"),
+            files => format!("{files} {}", row.plural),
         };
         let tricks: Vec<String> = row.tricks.0.iter().map(|t| trick(t, row.files)).collect();
         // Lines up the usual names, of which AndroidManifest.xml is longest.

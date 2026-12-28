@@ -54,6 +54,7 @@ pkg      android.appsecurity.cts.tinyapp
 label    Tiny App for CTS
 version  1.0 (10)
 sdk      min 23, target 23
+signer   none
 entry    components 1, missing 0
   classes.dex  launcher     android.appsecurity.cts.tinyapp.MainActivity
 tamper   none
@@ -293,11 +294,61 @@ fn files_with_the_same_damage_share_a_row() {
         .open(&path)
         .unwrap();
     let mut apk = ZipWriter::new_append(file).unwrap();
-    for name in ["a", "a/x", "b", "b/x"] {
+    for name in [
+        "a",
+        "a/x",
+        "b",
+        "b/x",
+        "classes.dex/x",
+        "classes2.dex",
+        "classes2.dex/x",
+    ] {
         apk.start_file(name, SimpleFileOptions::default()).unwrap();
     }
     apk.finish().unwrap();
     let report = report(&path);
-    let row = "\ntamper   2 other files        also used as a folder\n";
-    assert!(report.ends_with(row), "{report}");
+    let rows = "
+tamper   2 dex files          also used as a folder
+         2 other files        also used as a folder
+";
+    assert!(report.ends_with(rows), "{report}");
+}
+
+#[test]
+fn signers_are_listed_from_the_newest_scheme() {
+    let report = report(&fixture("v31-tgt-33-no-v3-attr.apk"));
+    let rows = "
+signer   681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d  v3.1
+         CN=rsa-2048_2
+         fb5dbd3c669af9fc236c6991e6387b7f11ff0590997f22d0f5c74ff40e04fca8  v3 v2 v1
+         CN=rsa-2048
+";
+    assert!(report.contains(rows), "{report}");
+}
+
+// In this APK, `SignerInfo` holds the issuer name as a PrintableString and the
+// certificate holds it as a UTF8String. The copy has `cert.rsa` and `cert.sf`
+// in lower case, which Android accepts.
+#[test]
+fn v1_signer_is_found_despite_name_encoding_and_file_name_case() {
+    let original = fixture("v1-only-with-rsa-1024-cert-not-der.apk");
+    let mut apk = ZipArchive::new(std::fs::File::open(&original).unwrap()).unwrap();
+    let renamed = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lower-case.apk");
+    let mut copy = ZipWriter::new(std::fs::File::create(&renamed).unwrap());
+    for i in 0..apk.len() {
+        let mut entry = apk.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let name = match name.strip_prefix("META-INF/CERT.") {
+            Some(extension) => format!("META-INF/cert.{}", extension.to_lowercase()),
+            None => name,
+        };
+        copy.start_file(name, SimpleFileOptions::default()).unwrap();
+        std::io::copy(&mut entry, &mut copy).unwrap();
+    }
+    copy.finish().unwrap();
+    for path in [original, renamed] {
+        let report = report(&path);
+        assert!(report.contains("\nsigner   c5d4535a7e1c8111"), "{report}");
+        assert!(report.contains("  v1\n         CN=rsa-1024\n"), "{report}");
+    }
 }
