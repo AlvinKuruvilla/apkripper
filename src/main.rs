@@ -7,6 +7,7 @@ mod apk;
 mod entry;
 mod pkg;
 mod safe;
+mod tamper;
 
 use std::{
     fmt::{self, Write as _},
@@ -65,13 +66,59 @@ fn report(data: &[u8]) -> Result<String> {
     };
 
     let manifest = apk.manifest_entry().context("find AndroidManifest.xml")?;
-    let manifest = apk::read(&apk, &manifest, AndroidReader::Resources)?;
-    let document = Axml::parse(&manifest, &limits).context("parse AndroidManifest.xml")?;
-    let manifest = Manifest::new(&document).context("parse AndroidManifest.xml")?;
+    let manifest = apk::read(&apk, &manifest, AndroidReader::Resources);
+    let document = match &manifest {
+        Ok(bytes) => Axml::parse(bytes, &limits).context("parse AndroidManifest.xml"),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    let parsed = match &document {
+        Ok(document) => Manifest::new(document).context("parse AndroidManifest.xml"),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    match parsed {
+        Ok(parsed) => {
+            write_pkg(&mut out, &pkg::read(&parsed, &resources))?;
+            write_entry(&mut out, &entry::read(&apk, &parsed, &resources))?;
+        }
+        Err(e) => writeln!(out, "problem  {}", Safe(&format!("{e:#}")))?,
+    }
 
-    write_pkg(&mut out, &pkg::read(&manifest, &resources))?;
-    write_entry(&mut out, &entry::read(&apk, &manifest, &resources))?;
+    let table = table_bytes.as_ref().ok().and_then(Option::as_deref);
+    let manifest = manifest.as_deref().ok();
+    write_tamper(
+        &mut out,
+        &tamper::read(&apk, manifest, document.as_ref().ok(), table),
+    )?;
     Ok(out)
+}
+
+fn write_tamper(out: &mut String, rows: &[tamper::Row]) -> fmt::Result {
+    if rows.is_empty() {
+        return writeln!(out, "tamper   none");
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let title = if i == 0 { "tamper" } else { "" };
+        let name = match row.files {
+            1 => Safe(&row.name).to_string(),
+            files => format!("{files} other files"),
+        };
+        let tricks: Vec<String> = row.tricks.0.iter().map(|t| trick(t, row.files)).collect();
+        // Lines up the usual names, of which AndroidManifest.xml is longest.
+        writeln!(out, "{title:7}  {name:19}  {}", tricks.join(", "))?;
+    }
+    Ok(())
+}
+
+fn trick(trick: &tamper::Trick, files: usize) -> String {
+    let mut text = trick.label.to_owned();
+    // The value is the first file's, so it is left out for a group of files.
+    if files == 1 && !trick.value.is_empty() {
+        write!(text, " {}", Safe(&trick.value)).expect("writing to a String cannot fail");
+    }
+    if files == 1 && trick.count > 1 {
+        write!(text, " x{}", trick.count).expect("writing to a String cannot fail");
+    }
+    text
 }
 
 fn write_pkg(out: &mut String, pkg: &pkg::Pkg) -> fmt::Result {

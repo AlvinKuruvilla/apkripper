@@ -39,7 +39,8 @@ Dex parsing compared on harmless files:
 - Risk: the crate was first published on 2026-12-01 and has one author. If it is abandoned, fork it.
 
 ## v1: code locations
-- `pkg`, `signer`, `tamper`: from `apkscope`, with the three extra tampering checks
+- `pkg`, `signer`: from `apkscope`
+- `tamper`: what is wrong in each damaged file, with the bad value. The manifest, the resource table and each dex get their own line; other files with the same damage share one. No verdict. Offsets go in `--json`. The zip checks use `apkscope`. The manifest and the resource table get their own chunk walk, because `apkscope` 0.3.0 alone gives no note on 17 of the 41 malformed APKs in `tests/fixtures/`. With the chunk walk, `tamper` names the damage in 40 of them. `apkripper` fails to open the last one, `zip-central-directory-shifted`. Not covered: damage inside a dex. Android's own framework package is flagged for repeated package IDs because it has them.
 - `entry`: components in start order, each with its dex or `MISSING`. When only a few are present, they are listed first as the likely unpacker. An `activity-alias` has no class of its own, so its target activity is checked instead. Also reports when there is no launcher activity, marks an activity that only other apps can open (`info`, no icon), and marks which of any duplicate attributes Android uses.
 - `payload`: high-entropy or embedded files in assets, `res/raw`, native libraries and nested APKs
 - `loader`: methods that call a class loader, `System.load` or a `PackageInstaller` session, and the asset names they use
