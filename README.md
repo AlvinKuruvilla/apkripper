@@ -1,10 +1,18 @@
-# apkripper
+<p align="center">
+  <img src="docs/images/logo.svg" alt="apkripper logo: an app icon unzipped to show the code inside" width="112">
+</p>
 
-[![CI](https://github.com/AlvinKuruvilla/apkripper/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/AlvinKuruvilla/apkripper/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-blue.svg)](Cargo.toml)
+<h1 align="center">apkripper</h1>
 
-A triage tool for Android malware.
+<p align="center">
+  A triage tool for Android malware.
+</p>
+
+<p align="center">
+  <a href="https://github.com/AlvinKuruvilla/apkripper/actions/workflows/ci.yml"><img src="https://github.com/AlvinKuruvilla/apkripper/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-1.89%2B-blue.svg" alt="Rust 1.89 or later"></a>
+</p>
 
 ![apkripper on a packed APK: the launcher class is missing, and an RC4-encrypted asset that defines it is decrypted and saved](docs/images/packed.png)
 
