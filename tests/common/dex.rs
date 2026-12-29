@@ -1,5 +1,5 @@
-//! Builds dex files whose methods only make calls, create objects and mention
-//! strings. The code never runs, so it need not pass verification, which lets
+//! Builds dex files whose methods only make calls, create objects, mention
+//! strings and calculate. The code never runs, so it need not pass verification, which lets
 //! every call be an `invoke-static` with no arguments.
 //!
 //! The layout is in Android's `dex_file_structs.h`:
@@ -12,6 +12,8 @@ pub enum Op {
     Call(&'static str, &'static str),
     New(&'static str),
     Text(&'static str),
+    /// Calculates `((v0 ^ first) + add) ^ last`.
+    Unscramble([i16; 3]),
 }
 
 pub struct Class {
@@ -47,6 +49,7 @@ pub fn dex(classes: &[Class]) -> Vec<u8> {
                     Op::Text(text) => {
                         strings.insert(text);
                     }
+                    Op::Unscramble(_) => {}
                 }
             }
         }
@@ -95,6 +98,11 @@ pub fn dex(classes: &[Class]) -> Vec<u8> {
                     Op::New(class) => code.extend([0x0022, short(type_(class))]),
                     // const-string v0
                     Op::Text(text) => code.extend([0x001a, short(string(text))]),
+                    // xor-int/lit16, add-int/lit16 and xor-int/lit16, each on v0
+                    Op::Unscramble(numbers) => {
+                        let [first, add, last] = numbers.map(i16::cast_unsigned);
+                        code.extend([0x00d7, first, 0x00d0, add, 0x00d7, last]);
+                    }
                 }
             }
             // return-void

@@ -3,7 +3,8 @@
 //! Two searches find methods:
 //!
 //! - In every app, the dex files are searched for methods that load a dex, open
-//!   an install session, or contain the name of a file that `payload` lists.
+//!   an install session, unscramble a file that `payload` opened, or contain the
+//!   name of a file that it lists.
 //! - If at least half of the classes in the manifest are missing, calls are
 //!   followed from the startup classes that are still there, which usually belong
 //!   to the unpacker. All the [`Action`]s of the reached methods are shown.
@@ -32,7 +33,7 @@ use std::{
 use anyhow::Context;
 use apkscope::{
     Dex,
-    dalvik::{Index, Opcode, decode},
+    dalvik::{Index, Opcode, Operands, decode},
     dex::{
         class::Class as DexClass,
         ids::{MethodId, StringIdx, TypeIdx},
@@ -44,11 +45,14 @@ use crate::{
     output::{Body, Cell, Section},
     sections::{
         entry::{self, Entry, Role, Source},
-        payload::Payload,
+        payload::{
+            Method as Opened, Payload,
+            scrambled_gzip::{Numbers, Scramble},
+        },
     },
 };
 
-/// Something a method does by calling Android or Java. The order is the order in
+/// Something a method does, mostly by calling Android or Java. The order is the order in
 /// a row of the report.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Action {
@@ -57,6 +61,8 @@ enum Action {
     LoadNative,
     Reflect,
     Decrypt,
+    /// Calculates with numbers that undo the scrambling of a payload.
+    Unscramble,
     ReadAsset,
     WriteFile,
 }
@@ -94,6 +100,7 @@ impl Action {
             Action::LoadNative => "loads native code",
             Action::Reflect => "reflection",
             Action::Decrypt => "cipher",
+            Action::Unscramble => "unscrambles",
             Action::ReadAsset => "reads assets",
             Action::WriteFile => "writes files",
         }
@@ -102,7 +109,7 @@ impl Action {
     /// Whether this is shown for a method that is not reached from a startup
     /// class. The others are common in ordinary libraries.
     fn is_rare(self) -> bool {
-        matches!(self, Action::LoadDex | Action::Install)
+        matches!(self, Action::LoadDex | Action::Install | Action::Unscramble)
     }
 }
 
@@ -143,6 +150,8 @@ pub struct Loader {
     /// What each method does, by class name and method name. Overloads share an
     /// entry.
     methods: BTreeMap<(String, String), Facts>,
+    /// The numbers in the code that undo the scrambling of a payload.
+    pub numbers: Vec<Numbers>,
     /// What was not searched.
     problems: Vec<String>,
 }
@@ -152,8 +161,14 @@ pub struct Loader {
 pub fn read(dex_files: &[DexFile<'_>], entry: Option<&Entry>, payload: &Payload) -> Loader {
     let mut loader = Loader {
         methods: BTreeMap::new(),
+        numbers: Vec::new(),
         problems: Vec::new(),
     };
+    let scrambles = payload.files.iter().filter_map(|file| match file.method {
+        Some(Opened::ScrambledGzip(scramble)) => Some(scramble),
+        _ => None,
+    });
+    let scrambles: Vec<Scramble> = scrambles.collect();
     let files = file_names(dex_files, payload);
     let mut parsed = Vec::new();
     for file in dex_files {
@@ -171,7 +186,7 @@ pub fn read(dex_files: &[DexFile<'_>], entry: Option<&Entry>, payload: &Payload)
     }
     let mut code: Vec<Code<'_, '_>> = parsed
         .iter()
-        .map(|(_, dex)| Code::new(dex, &files))
+        .map(|(_, dex)| Code::new(dex, &files, &scrambles))
         .collect();
 
     for code in &mut code {
@@ -186,6 +201,7 @@ pub fn read(dex_files: &[DexFile<'_>], entry: Option<&Entry>, payload: &Payload)
         follow(&mut code, startup, &mut loader.methods);
     }
     for ((name, _), code) in parsed.iter().zip(&code) {
+        loader.numbers.extend(&code.numbers);
         if code.budget == 0 {
             let text = format!("{name} searched in part: it repeats too much data");
             loader.problems.push(text);
@@ -230,6 +246,10 @@ struct Code<'d, 'a> {
     actions: Vec<Option<Action>>,
     /// The strings that name a payload.
     names: HashMap<StringIdx, String>,
+    /// How the payloads are scrambled.
+    scrambles: &'d [Scramble],
+    /// The numbers found in the code that undo one of `scrambles`.
+    numbers: BTreeSet<Numbers>,
     /// How much more is read: 1 for each byte of a name or string, and 2 for each
     /// method and each instruction. It starts at [`READS`] times the size of the
     /// dex. Without a limit, a small dex whose methods share code or whose names
@@ -253,11 +273,13 @@ struct Method {
 }
 
 impl<'d, 'a> Code<'d, 'a> {
-    fn new(dex: &'d Dex<'a>, files: &HashMap<String, String>) -> Self {
+    fn new(dex: &'d Dex<'a>, files: &HashMap<String, String>, scrambles: &'d [Scramble]) -> Self {
         let mut code = Code {
             dex,
             actions: Vec::new(),
             names: HashMap::new(),
+            scrambles,
+            numbers: BTreeSet::new(),
             budget: dex.input().len().saturating_mul(READS),
         };
         for id in dex.methods().iter() {
@@ -312,10 +334,34 @@ impl<'d, 'a> Code<'d, 'a> {
         Some(member)
     }
 
+    /// Whether `steps` are an XOR, an addition and an XOR that undo the scrambling
+    /// of a payload. If they do, adds their numbers to `self.numbers`.
+    fn unscrambles(&mut self, steps: [Option<(Opcode, i64)>; 3]) -> bool {
+        use Opcode::{AddIntLit8, AddIntLit16, XorIntLit8, XorIntLit16};
+        let [
+            Some((XorIntLit8 | XorIntLit16, first)),
+            Some((AddIntLit8 | AddIntLit16, add)),
+            Some((XorIntLit8 | XorIntLit16, last)),
+        ] = steps
+        else {
+            return false;
+        };
+        let numbers = Numbers { first, add, last };
+        let mut scrambles = self.scrambles.iter();
+        let found = scrambles.any(|scramble| scramble.is_undone_by(numbers));
+        if found {
+            self.numbers.insert(numbers);
+        }
+        found
+    }
+
     /// Adds every method that has a rare action or names a payload.
     fn search(&mut self, found: &mut BTreeMap<(String, String), Facts>) {
         let mut actions = self.actions.iter().flatten();
-        if self.names.is_empty() && !actions.any(|action| action.is_rare()) {
+        if self.names.is_empty()
+            && self.scrambles.is_empty()
+            && !actions.any(|action| action.is_rare())
+        {
             return;
         }
         let dex = self.dex;
@@ -357,12 +403,24 @@ impl<'d, 'a> Code<'d, 'a> {
             let mut facts = Facts::default();
             let mut calls = Vec::new();
             let mut created = Vec::new();
+            // The last three instructions that calculate with a literal. Compilers
+            // put others between them, such as a conversion to a byte.
+            let mut steps = [None; 3];
             let mut at = 0;
             while let Ok(instruction) = decode(code.insns(), at)
                 && instruction.size > 0
                 && self.spend(2).is_some()
             {
                 at = instruction.next_offset();
+                if !self.scrambles.is_empty()
+                    && matches!(instruction.operands, Operands::ABLiteral { .. })
+                {
+                    let step = instruction.literal().map(|n| (instruction.opcode, n));
+                    steps = [steps[1], steps[2], step];
+                    if self.unscrambles(steps) {
+                        facts.actions.insert(Action::Unscramble);
+                    }
+                }
                 match instruction.index() {
                     Some(Index::Method(index)) => {
                         let index = index.as_usize();

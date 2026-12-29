@@ -29,7 +29,7 @@
 mod decrypt;
 mod extract;
 mod formats;
-mod scrambled_gzip;
+pub mod scrambled_gzip;
 
 use std::{
     borrow::Cow,
@@ -49,7 +49,7 @@ use crate::{
     sections::entry::{self, Entry},
 };
 use extract::{Outcome, Output, Saved};
-use scrambled_gzip::Scramble;
+use scrambled_gzip::{Numbers, Scramble};
 
 /// The size in bytes from which these are listed: a file that looks encrypted,
 /// a zip that cannot be read, and data after the end of a zip or dex. In the
@@ -529,8 +529,8 @@ impl Payload {
 
     /// Formats the files for the report. Unless `all` is set, several ELF files
     /// share a row, because apps also ship ordinary programs and libraries
-    /// outside `lib/`.
-    pub fn section(&self, all: bool) -> Section {
+    /// outside `lib/`. `numbers` are those that `loader` found in the code.
+    pub fn section(&self, all: bool, numbers: &[Numbers]) -> Section {
         let is_elf = |file: &&File| file.content.kind == Kind::Elf && file.method.is_none();
         let elf_count = self.files.iter().filter(is_elf).count();
         let share_elf = !all && elf_count > 1;
@@ -538,7 +538,7 @@ impl Payload {
         let shown = self.files.iter().filter(|file| !share_elf || !is_elf(file));
         let mut rows = Vec::new();
         for file in shown {
-            rows.push(self.cells(file));
+            rows.push(self.cells(file, numbers));
             rows.extend(file.saved.iter().map(saved_cells));
         }
         if self.extracted && self.files.iter().all(|file| file.saved.is_empty()) {
@@ -572,7 +572,7 @@ impl Payload {
         }
     }
 
-    fn cells(&self, file: &File) -> Vec<Cell> {
+    fn cells(&self, file: &File, numbers: &[Numbers]) -> Vec<Cell> {
         let mut cells = vec![
             Cell::new(match (&file.method, file.content.kind) {
                 (Some(Method::Rc4(_)), _) => "RC4",
@@ -589,7 +589,14 @@ impl Payload {
         ];
         match &file.method {
             Some(Method::Rc4(key)) => cells.push(Cell::new(format!("key \"{key}\""))),
-            Some(Method::ScrambledGzip(scramble)) => cells.push(Cell::new(scramble.to_string())),
+            Some(Method::ScrambledGzip(scramble)) => {
+                let in_code = numbers.iter().find(|n| scramble.is_undone_by(**n));
+                let shown = in_code.copied().unwrap_or(scramble.numbers());
+                cells.push(Cell::new(shown.to_string()));
+                if in_code.is_none() {
+                    cells.push(Cell::new("numbers not found in the code"));
+                }
+            }
             None => {}
         }
         if file.content.defines > 0 {

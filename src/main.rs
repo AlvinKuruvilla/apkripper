@@ -134,7 +134,7 @@ fn report(data: &[u8], all: bool, directory: Option<&Path>) -> Result<(Vec<Secti
     if let Some(directory) = directory {
         payload.extract(&apk, directory);
     }
-    sections.push(payload.section(all));
+    sections.push(payload.section(all, &loader.numbers));
     sections.push(loader.section(all));
 
     let table = table_bytes.as_ref().ok().and_then(Option::as_deref);

@@ -47,11 +47,11 @@ fn scrambled_gzip_is_opened_without_its_numbers() {
     // The numbers that scramble each file, and those that the report shows.
     // They can differ and still unscramble it.
     let cases = [
-        ("a", [208, 33, 178], "XOR 47, add 95, XOR 205"),
-        ("b", [31, 67, 38], "XOR 31, add 67, XOR 38"),
-        ("c", [90, 0, 0], "XOR 90"),
-        ("d", [0, 200, 0], "add 72, XOR 128"),
-        ("e", [0, 0, 0], "not changed"),
+        ("a", [208, 33, 178], "((b ^ 47) + 95) ^ 205"),
+        ("b", [31, 67, 38], "((b ^ 31) + 67) ^ 38"),
+        ("c", [90, 0, 0], "((b ^ 0) + 0) ^ 90"),
+        ("d", [0, 200, 0], "((b ^ 0) + 72) ^ 128"),
+        ("e", [0, 0, 0], "((b ^ 0) + 0) ^ 0"),
     ];
     let files = cases.map(|(name, numbers, _)| (name, scrambled(numbers, &dex)));
     let mut damaged = files[0].1.clone();
@@ -66,7 +66,10 @@ fn scrambled_gzip_is_opened_without_its_numbers() {
     let report = report(&apk);
     let rows = payload(&report);
     for ((name, _, shown), (_, data)) in cases.iter().zip(&files) {
-        let row = format!("scrambled\t{}\t{name}\t{shown}\t{missing}", data.len());
+        let row = format!(
+            "scrambled\t{}\t{name}\t{shown}\tnumbers not found in the code\t{missing}",
+            data.len()
+        );
         assert!(rows.contains(&row.as_str()), "{report}");
     }
     for row in [
@@ -75,7 +78,7 @@ fn scrambled_gzip_is_opened_without_its_numbers() {
             damaged.len()
         ),
         format!(
-            "scrambled\t{}\tunknown\tadd 2, XOR 2\tholds 150 KB of an unknown type",
+            "scrambled\t{}\tunknown\t((b ^ 0) + 2) ^ 2\tnumbers not found in the code\tholds 150 KB of an unknown type",
             unknown.len()
         ),
     ] {

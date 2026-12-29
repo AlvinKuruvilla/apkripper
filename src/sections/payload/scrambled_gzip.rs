@@ -16,7 +16,8 @@
 //! Different numbers can have the same effect. Adding 128 to any two of the three
 //! changes nothing, so `first` and `add` are only tried below 128. Flipping every
 //! bit of `first` and `last` while negating `add` changes nothing either. The
-//! numbers in the report can therefore differ from those in the code.
+//! numbers found can therefore differ from those in the code, so `loader` looks
+//! for the ones that the code contains.
 //!
 //! # Trade-offs
 //!
@@ -47,31 +48,60 @@ const GZIP: [u8; 4] = [0x1f, 0x8b, 8, 0];
 /// its input in blocks of this size, so even a try that fails at once costs one.
 const TRY_COST: usize = 32 << 10;
 
-/// The numbers that unscramble a byte, as `((byte ^ first) + add) ^ last`.
+/// The numbers that unscramble a byte, as `((byte ^ first) + add) ^ last`. Only
+/// the lowest 8 bits of each have an effect, but the code can contain larger or
+/// negative ones.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Numbers {
+    pub first: i64,
+    pub add: i64,
+    pub last: i64,
+}
+
+impl fmt::Display for Numbers {
+    /// Formats the calculation the way `jadx` does, so that a search for one of
+    /// the numbers finds the code.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.add < 0 { '-' } else { '+' };
+        let (first, add, last) = (self.first, self.add.unsigned_abs(), self.last);
+        write!(f, "((b ^ {first}) {sign} {add}) ^ {last}")
+    }
+}
+
+/// A scrambled gzip stream in a file.
 #[derive(Clone, Copy)]
 pub struct Scramble {
     first: u8,
     add: u8,
     last: u8,
-    /// Where the gzip stream starts in the file.
+    /// Where the stream starts.
     start: usize,
-}
-
-impl fmt::Display for Scramble {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let steps = [("XOR", self.first), ("add", self.add), ("XOR", self.last)];
-        let mut steps = steps.iter().filter(|(_, number)| *number != 0);
-        let Some((name, number)) = steps.next() else {
-            return f.write_str("not changed");
-        };
-        write!(f, "{name} {number}")?;
-        steps.try_for_each(|(name, number)| write!(f, ", {name} {number}"))
-    }
 }
 
 impl Scramble {
     fn apply(self, byte: u8) -> u8 {
         (byte ^ self.first).wrapping_add(self.add) ^ self.last
+    }
+
+    /// Returns the numbers that [`find`] found.
+    pub fn numbers(self) -> Numbers {
+        Numbers {
+            first: self.first.into(),
+            add: self.add.into(),
+            last: self.last.into(),
+        }
+    }
+
+    /// Whether `numbers` unscramble every byte as `self` does.
+    pub fn is_undone_by(self, numbers: Numbers) -> bool {
+        let low = |number: i64| number.to_le_bytes()[0];
+        let other = Scramble {
+            first: low(numbers.first),
+            add: low(numbers.add),
+            last: low(numbers.last),
+            ..self
+        };
+        (0..=u8::MAX).all(|byte| self.apply(byte) == other.apply(byte))
     }
 
     /// Unpacks the gzip stream in `data` into `content`, which is cleared first.

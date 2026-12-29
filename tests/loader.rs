@@ -5,7 +5,7 @@ mod common;
 use common::{
     STARTUP, add,
     dex::{Class, Op, dex},
-    half_missing, noise, report, screen, with_added, with_changed,
+    half_missing, noise, report, scrambled, screen, with_added, with_changed,
 };
 
 const OBJECT: &str = "Ljava/lang/Object;";
@@ -153,4 +153,27 @@ fn dex_with_one_long_name_for_every_string_is_searched_in_part() {
     let report = report(&apk);
     let problem = "problem\tclasses.dex searched in part: it repeats too much data";
     assert!(loader(&report).contains(&problem), "{report}");
+}
+
+#[test]
+fn numbers_that_unscramble_a_payload_are_taken_from_the_code() {
+    // The search finds 47, 95 and 205, which have the same effect.
+    let numbers = Op::Unscramble([208, -223, 178]);
+    let others = Op::Unscramble([1, 2, 3]);
+    let code = dex(&[class(
+        "Lshell/Codec;",
+        OBJECT,
+        vec![("decode", vec![numbers]), ("hash", vec![others])],
+    )]);
+    let apk = with_changed("numbers.apk", "classes.dex", |_| code.clone());
+    let payload = scrambled([208, 33, 178], &noise(150_000));
+    add(&apk, &[("assets/data", &payload)]);
+    let report = report(&apk);
+    assert_eq!(
+        loader(&report),
+        ["shell.Codec.decode\tunscrambles"],
+        "{report}"
+    );
+    let row = "\tassets/data\t((b ^ 208) - 223) ^ 178\tholds 150 KB of an unknown type\n";
+    assert!(report.contains(row), "{report}");
 }
