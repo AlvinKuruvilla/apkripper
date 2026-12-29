@@ -18,7 +18,10 @@ use apkscope::{
 };
 use x509_parser::{parse_x509_certificate, prelude::FromDer, x509::X509Name};
 
-use crate::apk;
+use crate::{
+    apk,
+    output::{Body, Cell, Field, Section},
+};
 
 /// The keys that Android publishes for test builds, by the SHA-256 of their
 /// certificate. Anyone can sign with them, so they do not identify a signer.
@@ -60,6 +63,35 @@ pub struct Signer {
     pub problems: Vec<String>,
 }
 
+impl Certificate {
+    fn record(&self) -> Vec<Field> {
+        let field = |label, value| Field {
+            label,
+            value,
+            note: None,
+        };
+        let key = self.public_key;
+        let formats: Vec<_> = self.schemes.iter().rev().copied().collect();
+        vec![
+            Field {
+                label: "sha256",
+                value: Cell::new(&self.sha256),
+                note: key.map(|key| Cell::new(format!("public Android key ({key})"))),
+            },
+            field("owner", Cell::new(self.subject.as_deref().unwrap_or("?"))),
+            field("formats", Cell::new(formats.join(", "))),
+            field(
+                "file",
+                match self.unchanged {
+                    Some(true) => Cell::new("unchanged"),
+                    Some(false) => Cell::bad("changed after signing"),
+                    None => Cell::new("not checked"),
+                },
+            ),
+        ]
+    }
+}
+
 pub fn read(apk: &Apk<'_>) -> Signer {
     let mut signer = Signer::default();
     let data = without_trailing_bytes(apk);
@@ -99,6 +131,17 @@ fn without_trailing_bytes<'a>(apk: &Apk<'a>) -> &'a [u8] {
 }
 
 impl Signer {
+    pub fn section(&self) -> Section {
+        let records: Vec<_> = self.certificates.iter().map(Certificate::record).collect();
+        let summary = if records.is_empty() { "none" } else { "" };
+        Section {
+            name: "signer",
+            summary: summary.into(),
+            body: Body::Records(records),
+            problems: self.problems.clone(),
+        }
+    }
+
     fn read_scheme(
         &mut self,
         signing: &Signing<'_>,

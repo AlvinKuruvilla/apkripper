@@ -11,15 +11,8 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 fn signers_are_listed_from_the_newest_scheme() {
     let report = report(&fixture("v31-tgt-33-no-v3-attr.apk"));
     let rows = "
-signer   sha256   681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d
-         owner    CN=rsa-2048_2
-         formats  v3.1
-         file     unchanged
-
-         sha256   fb5dbd3c669af9fc236c6991e6387b7f11ff0590997f22d0f5c74ff40e04fca8
-         owner    CN=rsa-2048
-         formats  v1, v2, v3
-         file     unchanged
+signer\t681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d\tCN=rsa-2048_2\tv3.1\tunchanged
+signer\tfb5dbd3c669af9fc236c6991e6387b7f11ff0590997f22d0f5c74ff40e04fca8\tCN=rsa-2048\tv1, v2, v3\tunchanged
 ";
     assert!(report.contains(rows), "{report}");
 }
@@ -32,14 +25,8 @@ fn bytes_after_the_end_do_not_hide_the_signer() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trailing.apk");
     std::fs::write(&path, data).unwrap();
     let report = report(&path);
-    assert!(
-        report.contains("\nsigner   sha256   681b0e56a796350c"),
-        "{report}"
-    );
-    assert!(
-        report.contains("  file     changed after signing\n"),
-        "{report}"
-    );
+    assert!(report.contains("\nsigner\t681b0e56a796350c"), "{report}");
+    assert!(report.contains("\tchanged after signing\n"), "{report}");
     assert!(report.contains("extra bytes after the end"), "{report}");
 }
 
@@ -51,9 +38,9 @@ fn an_edit_that_leaves_the_zip_valid_is_reported() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("edited.apk");
     std::fs::write(&path, data).unwrap();
     let report = report(&path);
-    let changed = report.matches("  file     changed after signing\n").count();
+    let changed = report.matches("\tchanged after signing\n").count();
     assert_eq!(changed, 2, "{report}");
-    assert!(report.contains("tamper   none"), "{report}");
+    assert!(report.contains("tamper\tnone"), "{report}");
 }
 
 // In this APK, `SignerInfo` holds the issuer name as a PrintableString and the
@@ -78,14 +65,9 @@ fn v1_signer_is_found_despite_name_encoding_and_file_name_case() {
     copy.finish().unwrap();
     for path in [original, renamed] {
         let report = report(&path);
+        assert!(report.contains("\nsigner\tc5d4535a7e1c8111"), "{report}");
         assert!(
-            report.contains("\nsigner   sha256   c5d4535a7e1c8111"),
-            "{report}"
-        );
-        assert!(
-            report.contains(
-                "  owner    CN=rsa-1024\n         formats  v1\n         file     not checked\n"
-            ),
+            report.contains("\tCN=rsa-1024\tv1\tnot checked\n"),
             "{report}"
         );
     }

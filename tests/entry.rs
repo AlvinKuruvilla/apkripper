@@ -14,11 +14,7 @@ fn class_that_no_dex_defines_is_missing() {
         dex
     });
     let report = report(&apk);
-    let row = "  MISSING  launcher     android.appsecurity.cts.tinyapp.MainActivity\n";
-    assert!(
-        report.contains("entry    components 1, missing 1\n"),
-        "{report}"
-    );
+    let row = "entry\tMISSING\tlauncher\tandroid.appsecurity.cts.tinyapp.MainActivity\n";
     assert!(report.contains(row), "{report}");
     assert!(!report.contains("problem"), "{report}");
 }
@@ -28,21 +24,18 @@ fn unreadable_dex_is_reported_beside_the_missing_class() {
     let report = report(&with_changed("broken.apk", "classes.dex", |dex| {
         dex[..40].to_vec()
     }));
-    assert!(
-        report.contains("missing 1\n  problem  classes.dex: "),
-        "{report}"
-    );
+    assert!(report.contains("entry\tproblem\tclasses.dex: "), "{report}");
 }
 
 #[test]
 fn truncated_manifest_keeps_the_part_before_the_cut() {
     let report = report(&fixture("manifest-truncated.apk"));
     assert!(
-        report.starts_with("pkg      android.appsecurity.cts.tinyapp\n"),
+        report.starts_with("pkg\tandroid.appsecurity.cts.tinyapp\t"),
         "{report}"
     );
     assert!(
-        report.contains("  problem  AndroidManifest.xml: "),
+        report.contains("entry\tproblem\tAndroidManifest.xml: "),
         "{report}"
     );
 }
@@ -64,6 +57,6 @@ fn main_activity_without_an_icon_is_info() {
         xml
     });
     let report = report(&apk);
-    let rows = "  no launcher activity found\n  classes.dex  info         android.appsecurity.cts.tinyapp.MainActivity\n";
+    let rows = "entry\tno launcher activity found\nentry\tclasses.dex\tinfo\tandroid.appsecurity.cts.tinyapp.MainActivity\n";
     assert!(report.contains(rows), "{report}");
 }

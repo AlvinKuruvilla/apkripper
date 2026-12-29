@@ -15,7 +15,10 @@ use apkscope::{
     zip::AndroidReader,
 };
 
-use crate::apk::{self, Resources};
+use crate::{
+    apk::{self, Resources},
+    output::{Body, Cell, Section},
+};
 
 pub struct Entry {
     pub components: Vec<Row>,
@@ -65,6 +68,63 @@ impl Role {
             Role::Service => "service",
             Role::Receiver => "receiver",
         }
+    }
+}
+
+impl Entry {
+    pub fn section(&self) -> Section {
+        let mut rows: Vec<_> = self.components.iter().collect();
+        let missing = rows.iter().filter(|row| row.dex.is_none()).count();
+        let summary = match (missing, rows.len()) {
+            (0, 1) => "1 component".into(),
+            (0, all) => format!("{all} components"),
+            (_, all) => format!("{missing} of {all} missing"),
+        };
+        // With half or more missing, the present ones go first because they are
+        // the likely unpacker. Half is the lowest share measured in the 55
+        // packed APKs that PLAN.md describes. A higher threshold would leave the
+        // unpacker below the missing rows in the APKs at that share. A lower one
+        // would also reorder the rows of APKs with a smaller share missing than
+        // any of the 55.
+        if missing * 2 >= rows.len() {
+            rows.sort_by_key(|row| row.dex.is_none());
+        }
+        let mut cells: Vec<_> = rows.into_iter().map(Row::cells).collect();
+        if !self.components.iter().any(|row| row.role == Role::Launcher) {
+            cells.insert(0, vec![Cell::new("no launcher activity found")]);
+        }
+        Section {
+            name: "entry",
+            summary,
+            body: Body::Rows {
+                rows: cells,
+                aligned: 2,
+            },
+            problems: self.problems.clone(),
+        }
+    }
+}
+
+impl Row {
+    fn cells(&self) -> Vec<Cell> {
+        let mut cells = vec![
+            match &self.dex {
+                Some(dex) => Cell::new(dex),
+                None => Cell::bad("MISSING"),
+            },
+            Cell::new(self.role.name()),
+            Cell::new(&self.class),
+        ];
+        if let Some(alias) = &self.alias {
+            cells.push(Cell::new(format!("alias {alias}")));
+        }
+        if self.disabled {
+            cells.push(Cell::new("disabled"));
+        }
+        for name in &self.ignored_names {
+            cells.push(Cell::new(format!("ignored duplicate {name}")));
+        }
+        cells
     }
 }
 

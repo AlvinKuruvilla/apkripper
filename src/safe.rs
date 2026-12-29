@@ -15,7 +15,7 @@ pub struct Safe<'a>(pub &'a str);
 impl fmt::Display for Safe<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for c in self.0.chars() {
-            if c.is_control() || is_ignorable(c) {
+            if is_escaped(c) {
                 write!(f, "{}", c.escape_unicode())?;
             } else {
                 f.write_char(c)?;
@@ -23,6 +23,11 @@ impl fmt::Display for Safe<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether [`Safe`] prints `c` as an escape.
+pub fn is_escaped(c: char) -> bool {
+    c.is_control() || is_ignorable(c)
 }
 
 /// The characters Unicode 18.0 lists as `Default_Ignorable_Code_Point`, which

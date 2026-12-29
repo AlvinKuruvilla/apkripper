@@ -156,7 +156,7 @@ fn each_malformed_apk_names_its_damage() {
     ];
     for (name, tamper) in expected {
         let report = report(&fixture(&format!("{name}.apk")));
-        let (_, found) = report.split_once("\ntamper ").unwrap();
+        let (_, found) = report.split_once("\ntamper\t").unwrap();
         let found: Vec<_> = found.split_whitespace().collect();
         assert_eq!(found.join(" "), tamper, "{name}");
     }
@@ -178,8 +178,8 @@ fn files_with_the_same_damage_share_a_row() {
     );
     let report = report(&path);
     let rows = "
-tamper   2 dex files          also used as a folder
-         2 other files        also used as a folder
+tamper\t2 dex files\talso used as a folder
+tamper\t2 other files\talso used as a folder
 ";
     assert!(report.ends_with(rows), "{report}");
 }

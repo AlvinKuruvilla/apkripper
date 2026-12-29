@@ -6,7 +6,10 @@ use apkscope::{
     manifest::{Read, SdkLevel, Text, Typed, attr, lite_text},
 };
 
-use crate::apk::Resources;
+use crate::{
+    apk::Resources,
+    output::{Body, Cell, Section},
+};
 
 /// Each field is `None` if the manifest does not state it or is damaged there.
 pub struct Pkg {
@@ -16,6 +19,25 @@ pub struct Pkg {
     pub version_code: Option<i32>,
     pub min_sdk: Option<String>,
     pub target_sdk: Option<String>,
+}
+
+impl Pkg {
+    pub fn section(&self) -> Section {
+        let shown = |value: &Option<String>| value.clone().unwrap_or_else(|| "?".into());
+        let code = shown(&self.version_code.map(|code| code.to_string()));
+        let (min, target) = (shown(&self.min_sdk), shown(&self.target_sdk));
+        Section {
+            name: "pkg",
+            summary: String::new(),
+            body: Body::Title(vec![
+                Cell::new(shown(&self.name)),
+                Cell::new(format!("\"{}\"", shown(&self.label))),
+                Cell::new(format!("{} ({code})", shown(&self.version_name))),
+                Cell::new(format!("sdk min {min}, target {target}")),
+            ]),
+            problems: Vec::new(),
+        }
+    }
 }
 
 pub fn read<'a>(manifest: &Manifest<'_, 'a>, resources: &Resources<'a>) -> Pkg {

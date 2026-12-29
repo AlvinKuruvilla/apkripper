@@ -17,6 +17,8 @@ use apkscope::{
     zip::{Entry, Zip},
 };
 
+use crate::output::{Body, Cell, Section};
+
 /// One kind of damage in a file.
 pub struct Trick {
     pub label: &'static str,
@@ -49,6 +51,45 @@ pub struct Row {
     pub tricks: Tricks,
     /// What to call the files when there are several.
     pub plural: &'static str,
+}
+
+impl Row {
+    fn cells(&self) -> Vec<Cell> {
+        let name = match self.files {
+            1 => self.name.clone(),
+            files => format!("{files} {}", self.plural),
+        };
+        let tricks = self.tricks.0.iter().map(|trick| {
+            let mut text = trick.label.to_owned();
+            // The value is the first file's, so a group of files omits it.
+            if self.files == 1 && !trick.value.is_empty() {
+                text = format!("{text} {}", trick.value);
+            }
+            if self.files == 1 && trick.count > 1 {
+                text = format!("{text} x{}", trick.count);
+            }
+            text
+        });
+        let tricks: Vec<String> = tricks.collect();
+        vec![Cell::new(name), Cell::new(tricks.join(", "))]
+    }
+}
+
+pub fn section(rows: &[Row]) -> Section {
+    let summary = match rows.iter().map(|row| row.files).sum::<usize>() {
+        0 => "none".into(),
+        1 => "1 file".into(),
+        files => format!("{files} files"),
+    };
+    Section {
+        name: "tamper",
+        summary,
+        body: Body::Rows {
+            rows: rows.iter().map(Row::cells).collect(),
+            aligned: 1,
+        },
+        problems: Vec::new(),
+    }
 }
 
 /// Damaged files, one row for each set of damage.

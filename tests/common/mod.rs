@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::{
+    ffi::OsStr,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     process::Command,
@@ -17,9 +18,20 @@ pub fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The piped report: tab-separated lines, each starting with its section name.
 pub fn report(apk: &Path) -> String {
+    run(&[apk.as_ref()])
+}
+
+/// The report as a terminal shows it, without the colors.
+pub fn screen(apk: &Path) -> String {
+    run(&["--pretty".as_ref(), apk.as_ref()])
+}
+
+fn run(args: &[&OsStr]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_apkripper"))
-        .arg(apk)
+        .args(args)
+        .env("NO_COLOR", "1")
         .output()
         .expect("the binary was built for this test");
     assert!(output.status.success(), "{output:?}");
