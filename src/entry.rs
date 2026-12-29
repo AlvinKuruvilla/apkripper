@@ -205,8 +205,6 @@ fn class_name<'a>(
     Ok(found.then_some(name))
 }
 
-/// Whether the home screen shows this activity: one intent filter has both the
-/// `MAIN` action and a launcher category. `LEANBACK_LAUNCHER` is the one for TVs.
 /// Classifies an activity by the categories in its `MAIN` intent filters:
 ///
 /// - `Launcher` if it has `LAUNCHER` or `LEANBACK_LAUNCHER`, so the home screen
