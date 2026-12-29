@@ -12,6 +12,9 @@
 //! - a large zip that cannot be read, or one with a lot of data after its end
 //! - a large file of an unknown type that is as random as encrypted data
 //!
+//! For the last kind, `decrypt` looks for an RC4 key. A key is shown only if the
+//! decrypted file passes [`opens`].
+//!
 //! # Trade-offs
 //!
 //! An encrypted file is listed because of how it looks, which proves nothing.
@@ -28,12 +31,12 @@ use std::{
 };
 
 use apkscope::{
-    Apk,
-    zip::{AndroidReader, Zip},
+    Apk, Dex,
+    zip::{AndroidReader, Entry as ZipEntry, Zip},
 };
 
 use crate::{
-    apk,
+    apk, decrypt,
     entry::{self, Entry},
     output::{Body, Cell, Section},
 };
@@ -100,7 +103,10 @@ pub enum Kind {
 pub struct File {
     pub name: String,
     pub size: usize,
+    /// The type of the file. If there is a `key`, the type after decryption.
     pub kind: Kind,
+    /// The RC4 key that decrypts the file.
+    pub key: Option<String>,
     /// How many of the missing classes the file defines.
     pub defines: usize,
     /// What is wrong with the file.
@@ -133,6 +139,7 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
     let mut unreadable = 0_usize;
     let mut first_error = None;
     let mut seen = HashSet::new();
+    let mut encrypted = Vec::new();
     let mut unpacked = 0_usize;
     for (i, entry) in zip.entries().enumerate() {
         if entry.is_dir() {
@@ -168,10 +175,18 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
         let name = entry.name_str().into_owned();
         // A zip can list the same file many times.
         if seen.insert((name.clone(), data.len())) {
+            if kind == Kind::Encrypted {
+                encrypted.push(Encrypted {
+                    file: files.len(),
+                    entry,
+                    head: data[..decrypt::HEAD].to_vec(),
+                });
+            }
             files.push(File {
                 name,
                 size: data.len(),
                 kind,
+                key: None,
                 defines,
                 notes,
             });
@@ -183,12 +198,83 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
             count => format!("{count} files unreadable, first: {error}"),
         });
     }
+    decrypt_files(apk, &mut files, encrypted, &missing, &mut unpacked);
     files.sort_by_key(|file| Reverse((file.defines, file.size)));
     Payload {
         files,
         problems,
         missing: missing.len(),
     }
+}
+
+/// A file that looks encrypted.
+struct Encrypted<'a> {
+    /// The index in [`Payload::files`].
+    file: usize,
+    entry: ZipEntry<'a>,
+    /// The first [`decrypt::HEAD`] bytes. `MIN_HIDDEN` makes sure that there are
+    /// as many.
+    head: Vec<u8>,
+}
+
+/// Looks for the key of each file in `encrypted`. A file with a key gets the
+/// kind, missing class count and notes of its decrypted content. A file without
+/// one gets a note that says so.
+fn decrypt_files(
+    apk: &Apk<'_>,
+    files: &mut [File],
+    mut encrypted: Vec<Encrypted<'_>>,
+    missing: &Wanted,
+    unpacked: &mut usize,
+) {
+    if encrypted.is_empty() {
+        return;
+    }
+    for key in decrypt::keys(apk) {
+        // RC4 combines the data with bytes that depend only on the key, so one
+        // set of them serves for every file.
+        let mut stream = [0; decrypt::HEAD];
+        decrypt::rc4(&key, &mut stream);
+        encrypted.retain(|candidate| {
+            let mut head = stream;
+            head.iter_mut()
+                .zip(&candidate.head)
+                .for_each(|(a, b)| *a ^= b);
+            if !decrypt::could_be_code(&head) {
+                return true;
+            }
+            let read = apk::read(apk, &candidate.entry, AndroidReader::Extraction);
+            let Ok(mut data) = read else {
+                return true;
+            };
+            decrypt::rc4(&key, &mut data);
+            if !opens(&data) {
+                return true;
+            }
+            let found = classify(&data, missing, unpacked);
+            let file = &mut files[candidate.file];
+            // `classify` returns `None` for a zip without a dex. The file stays
+            // listed, because it was encrypted.
+            (file.kind, file.defines, file.notes) = found.unwrap_or((Kind::Zip, 0, Vec::new()));
+            file.key = Some(key.clone());
+            false
+        });
+    }
+    for candidate in encrypted {
+        files[candidate.file].notes.push("no RC4 key found".into());
+    }
+}
+
+/// Whether `data` parses as a dex or a zip, or has the first bytes of an ELF
+/// file with a valid word size, byte order and version.
+fn opens(data: &[u8]) -> bool {
+    if is_dex(data) {
+        return Dex::parse_with(data, &apk::limits()).is_ok();
+    }
+    if data.starts_with(b"\x7fELF") {
+        return matches!(data.get(4..7), Some([1 | 2, 1 | 2, 1]));
+    }
+    open_zip(data).is_some()
 }
 
 fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Found> {
@@ -347,7 +433,7 @@ impl Payload {
     /// share a row, because apps also ship ordinary programs and libraries
     /// outside `lib/`.
     pub fn section(&self, all: bool) -> Section {
-        let is_elf = |file: &&File| file.kind == Kind::Elf;
+        let is_elf = |file: &&File| file.kind == Kind::Elf && file.key.is_none();
         let elf_count = self.files.iter().filter(is_elf).count();
         let share_elf = !all && elf_count > 1;
 
@@ -376,6 +462,7 @@ impl Payload {
     fn cells(&self, file: &File) -> Vec<Cell> {
         let mut cells = vec![
             Cell::new(match file.kind {
+                _ if file.key.is_some() => "RC4",
                 Kind::Dex => "dex",
                 Kind::Elf => "ELF",
                 Kind::Apk => "APK",
@@ -385,6 +472,9 @@ impl Payload {
             Cell::number(size(file.size), file.size),
             Cell::new(&file.name),
         ];
+        if let Some(key) = &file.key {
+            cells.push(Cell::new(format!("key \"{key}\"")));
+        }
         if file.defines > 0 {
             let (defines, missing) = (file.defines, self.missing);
             let text = format!("defines {defines} of {missing} missing classes");

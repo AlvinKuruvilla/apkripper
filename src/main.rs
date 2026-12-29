@@ -4,6 +4,7 @@
 //! This file opens the APK, runs them and prints the text that `output` formats.
 
 mod apk;
+mod decrypt;
 mod entry;
 mod output;
 mod payload;

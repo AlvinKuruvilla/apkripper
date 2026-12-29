@@ -2,9 +2,13 @@
 
 mod common;
 
-use std::io::{Cursor, Read, Write};
+use std::{
+    io::{Cursor, Read, Write},
+    path::PathBuf,
+};
 
 use common::{add, fixture, report, screen, with_added, with_changed};
+use rc4::{KeyInit, Rc4, StreamCipher};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// Bytes that look encrypted, from a xorshift generator.
@@ -36,21 +40,59 @@ fn payload(report: &str) -> Vec<&str> {
         .collect()
 }
 
-#[test]
-fn hidden_dex_is_matched_to_the_missing_class() {
+fn encrypted(key: &str, mut data: Vec<u8>) -> Vec<u8> {
+    let mut cipher = Rc4::new_from_slice(key.as_bytes()).unwrap();
+    cipher.apply_keystream(&mut data);
+    data
+}
+
+/// Copies `clean.apk` to `copy_name` with its only component missing from
+/// `classes.dex`. Also returns the original dex, which defines it.
+fn packed(copy_name: &str) -> (PathBuf, Vec<u8>) {
     let clean = std::fs::File::open(fixture("clean.apk")).unwrap();
     let mut clean = ZipArchive::new(clean).unwrap();
     let mut original = Vec::new();
     let mut entry = clean.by_name("classes.dex").unwrap();
     entry.read_to_end(&mut original).unwrap();
 
-    let apk = with_changed("packed.apk", "classes.dex", |mut dex| {
+    let apk = with_changed(copy_name, "classes.dex", |mut dex| {
         // The new name has the same length, so every offset stays valid.
         let name = b"tinyapp/MainActivity;";
         let at = dex.windows(name.len()).position(|w| w == name).unwrap();
         dex[at..at + name.len()].copy_from_slice(b"tinyapp/LoadActivity;");
         dex
     });
+    (apk, original)
+}
+
+#[test]
+fn rc4_key_is_found_among_the_strings_of_the_app() {
+    let (apk, original) = packed("rc4.apk");
+    let nested = zip_of(&[("classes.dex", &original), ("filler", &noise(150_000))]);
+    let dex = [original, noise(150_000)].concat();
+    // `clean.apk` has the strings `attr` and `this` in its dex, but not `absent`.
+    add(
+        &apk,
+        &[
+            ("assets/a.json", &encrypted("attr", nested.clone())),
+            ("assets/b.json", &encrypted("this", dex.clone())),
+            ("assets/c.json", &encrypted("absent", dex.clone())),
+        ],
+    );
+    let report = report(&apk);
+    let (nested, dex) = (nested.len(), dex.len());
+    for row in [
+        format!("RC4\t{nested}\tassets/a.json\tkey \"attr\"\tdefines 1 of 1 missing classes"),
+        format!("RC4\t{dex}\tassets/b.json\tkey \"this\"\tdefines 1 of 1 missing classes"),
+        format!("looks encrypted\t{dex}\tassets/c.json\tno RC4 key found"),
+    ] {
+        assert!(payload(&report).contains(&row.as_str()), "{report}");
+    }
+}
+
+#[test]
+fn hidden_dex_is_matched_to_the_missing_class() {
+    let (apk, original) = packed("packed.apk");
     let nested = zip_of(&[("classes.dex", &original)]);
     add(
         &apk,
@@ -83,8 +125,8 @@ fn only_large_files_of_unknown_type_look_encrypted() {
     );
     let report = report(&apk);
     let expected = [
-        "looks encrypted\t150000\tassets/large.json",
-        "looks encrypted\t120000\tclasses2.dex",
+        "looks encrypted\t150000\tassets/large.json\tno RC4 key found",
+        "looks encrypted\t120000\tclasses2.dex\tno RC4 key found",
     ];
     assert_eq!(payload(&report), expected, "{report}");
 }
