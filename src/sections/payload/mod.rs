@@ -564,12 +564,16 @@ impl Payload {
 }
 
 fn saved_cells(saved: &Saved) -> Vec<Cell> {
-    let path = Cell::new(saved.path.display().to_string());
+    let path = saved.path.display().to_string();
     match &saved.outcome {
-        Outcome::New => vec![Cell::new("saved").nested(), path],
-        Outcome::Unchanged => vec![Cell::new("already saved").nested(), path],
+        Outcome::New => vec![Cell::new("saved").nested(), Cell::saved(path)],
+        Outcome::Unchanged => vec![Cell::new("already saved").nested(), Cell::saved(path)],
         Outcome::Failed(reason) => {
-            vec![Cell::bad("not saved").nested(), path, Cell::new(reason)]
+            vec![
+                Cell::bad("not saved").nested(),
+                Cell::new(path),
+                Cell::new(reason),
+            ]
         }
     }
 }

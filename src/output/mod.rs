@@ -29,6 +29,7 @@ const HEADING: Style = Style::new().bold();
 const LABEL: Style = Style::new().dimmed();
 const BAD: Style = AnsiColor::Red.on_default().bold();
 const GOOD: Style = AnsiColor::Green.on_default().bold();
+const SAVED: Style = AnsiColor::Cyan.on_default();
 const PROBLEM: Style = AnsiColor::Yellow.on_default();
 /// Marks an escape, because the same characters could also be in the name.
 const ESCAPE: Style = AnsiColor::Magenta.on_default();
@@ -86,6 +87,14 @@ impl Cell {
         Cell {
             style: GOOD,
             ..Cell::new(text)
+        }
+    }
+
+    /// The path of a saved file, shown in cyan on a screen.
+    pub fn saved(path: impl Into<String>) -> Self {
+        Cell {
+            style: SAVED,
+            ..Cell::new(path)
         }
     }
 
