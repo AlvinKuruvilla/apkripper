@@ -54,14 +54,19 @@ Dex parsing compared on harmless files:
 - `net` and `tags`: URLs, WebSocket hosts, Telegram dead drops, build and campaign tags
 - `diff a.apk b.apk`: classes, commands, assets, signer, servers
 
-## Runtime and network analysis
-A separate `lab` command on a disposable Android box. `apkripper` itself never runs a sample and needs no device. REMnux never runs samples either.
-- Input: `hooks.json`, written by `apkripper`, with the loader, crypto and decoder methods to hook
-- Output, in the case's `dynamic/`: each dex as it loads, keys, decoded strings and the packet capture. `apkripper` then runs on each dumped dex.
-- Network: the box routes to INetSim on REMnux, as designed for the Windows box. This shows C2 hosts and the first message sent. Server replies and downloaded stages are out of reach, because the lab has no internet.
-- Trial, after v1: three packed samples from the 102, on the Android emulator on an x86 instance with nested virtualization. The instance is terminated after each run.
+## Runtime analysis
+For code that `loader` cannot follow and payloads that `payload` cannot open. Not built yet. Without `--run`, `apkripper` never runs a sample.
+- `apkripper setup`: checks that the machine can run an Android emulator, installs one pinned emulator and Android version, and saves a clean snapshot. It needs internet.
+- `apkripper --run sample.apk`: starts the emulator from the clean snapshot, runs the sample, collects each dex that Android loads, and discards the changes to the emulator. The dex files are listed in `payload` and searched for the missing classes. `--extract` saves them. Without `setup`, it stops with an error that says to run it.
+- `--run` uses only the emulator that `setup` installed, so it cannot install a sample on a connected phone.
+- It is an option and not a separate program, because it fills in the same report.
+- Platform: Linux x86-64 with hardware virtualization, at first.
+- The machine is the user's part: disposable, and offline during `--run`. malware-lab provides one, calls both commands and copies out the results. REMnux never runs samples.
+- Trial, before any of this is built: run three packed samples by hand on the Android emulator, on an x86 instance with nested virtualization, and destroy the instance afterwards. Choose them from the 25 whose payload `apkripper` does not open. If no dex comes out, `--run` is dropped, and XOR and AES decryption come next.
 - Fallback: Redroid on a Graviton instance, if the hidden payloads turn out to need ARM. Redroid runs ARM code natively but shares the host's kernel.
-- Unknown until the trial: how many samples detect the emulator, and how many payloads contain ARM code.
+- Unknown until the trial: how many samples detect the emulator, how many payloads contain ARM code, and which Android version to pin.
+- Out of reach offline: payloads that are downloaded, and server replies.
+- Later: keys, decoded strings and network capture. For the network, the machine routes to INetSim on REMnux, which shows C2 hosts and the first message sent.
 
 ## Later
 - Damage inside a dex, in `tamper`
