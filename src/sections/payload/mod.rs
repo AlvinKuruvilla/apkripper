@@ -26,6 +26,7 @@
 //! them. This costs time. Reading stops once [`MAX_UNPACKED`] is exceeded. The
 //! report then gives the number of files left unread.
 
+mod bundle;
 mod decrypt;
 mod extract;
 mod formats;
@@ -91,6 +92,19 @@ pub enum Kind {
     Unknown,
 }
 
+impl Kind {
+    fn text(self) -> &'static str {
+        match self {
+            Kind::Dex => "dex",
+            Kind::Elf => "ELF",
+            Kind::Apk => "APK",
+            Kind::Zip => "zip",
+            Kind::Encrypted => "looks encrypted",
+            Kind::Unknown => "unknown",
+        }
+    }
+}
+
 /// How to get the content of a file that looks encrypted.
 pub enum Method {
     /// Decrypt it with this RC4 key.
@@ -120,6 +134,16 @@ pub struct Content {
     pub notes: Vec<String>,
     /// Whether [`Payload::extract`] tries to save the file.
     save: bool,
+    /// The files inside, if this is a [`bundle`].
+    parts: Vec<Part>,
+}
+
+/// A file in a [`bundle`].
+pub struct Part {
+    name: String,
+    size: usize,
+    /// `None` if the file is not one that `payload` would list.
+    content: Option<Content>,
 }
 
 impl Content {
@@ -129,6 +153,7 @@ impl Content {
             defines: 0,
             notes: Vec::new(),
             save: false,
+            parts: Vec::new(),
         }
     }
 }
@@ -341,12 +366,35 @@ fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Conte
 /// Like [`classify`], for the content of a scrambled file. That is listed whatever
 /// it is, because the app hides it.
 fn classify_inner(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Content {
+    if let Some(files) = bundle::files(data) {
+        let parts = files.into_iter().map(|(name, data)| Part {
+            name,
+            size: data.len(),
+            content: classify(data, missing, unpacked),
+        });
+        let parts: Vec<Part> = parts.collect();
+        return Content {
+            notes: vec![match parts.len() {
+                1 => "holds 1 file".into(),
+                count => format!("holds {count} files"),
+            }],
+            save: parts.iter().any(Part::is_saved),
+            parts,
+            ..Content::new(Kind::Unknown)
+        };
+    }
     match classify(data, missing, unpacked) {
         Some(content) if content.kind != Kind::Encrypted => content,
         _ => Content {
             notes: vec![format!("holds {} of an unknown type", size(data.len()))],
             ..Content::new(Kind::Unknown)
         },
+    }
+}
+
+impl Part {
+    fn is_saved(&self) -> bool {
+        self.content.as_ref().is_some_and(|content| content.save)
     }
 }
 
@@ -388,10 +436,10 @@ fn classify_zip(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<C
     };
     let dexes: Vec<&[u8]> = dexes.iter().map(Vec::as_slice).collect();
     Some(Content {
-        kind,
         defines: count_defined(&dexes, missing),
         notes,
         save: !dexes.is_empty(),
+        ..Content::new(kind)
     })
 }
 
@@ -493,7 +541,7 @@ fn size(bytes: usize) -> String {
 
 impl Payload {
     /// Saves to `directory` each decrypted file, and each dex, zip or APK that
-    /// was not encrypted and has a dex. The app's own dex files are left out.
+    /// was not encrypted and has a dex. From a bundle, only such files are saved. The app's own dex files are left out.
     /// The files are read from `apk` again, so that `read` does not have to keep
     /// them all in memory.
     pub fn extract(&mut self, apk: &Apk<'_>, directory: &Path) {
@@ -512,7 +560,17 @@ impl Payload {
                         }
                         None => {}
                     }
-                    file.saved = output.save(&file.name, &data);
+                    let parts = &file.content.parts;
+                    if parts.is_empty() {
+                        file.saved = output.save(&file.name, &data);
+                    } else {
+                        let files = bundle::files(&data).expect("`read` parsed the same data");
+                        let files = parts.iter().zip(files);
+                        file.saved = files
+                            .filter(|(part, _)| part.is_saved())
+                            .flat_map(|(_, (name, data))| output.save(&name, data))
+                            .collect();
+                    }
                 }
                 Err(e) => self.problems.push(format!("{e:#}")),
             }
@@ -539,6 +597,7 @@ impl Payload {
         let mut rows = Vec::new();
         for file in shown {
             rows.push(self.cells(file, numbers));
+            rows.extend(file.content.parts.iter().map(|part| self.part_cells(part)));
             rows.extend(file.saved.iter().map(saved_cells));
         }
         if self.extracted && self.files.iter().all(|file| file.saved.is_empty()) {
@@ -574,15 +633,10 @@ impl Payload {
 
     fn cells(&self, file: &File, numbers: &[Numbers]) -> Vec<Cell> {
         let mut cells = vec![
-            Cell::new(match (&file.method, file.content.kind) {
-                (Some(Method::Rc4(_)), _) => "RC4",
-                (Some(Method::ScrambledGzip(_)), _) => "scrambled",
-                (None, Kind::Dex) => "dex",
-                (None, Kind::Elf) => "ELF",
-                (None, Kind::Apk) => "APK",
-                (None, Kind::Zip) => "zip",
-                (None, Kind::Encrypted) => "looks encrypted",
-                (None, Kind::Unknown) => "unknown",
+            Cell::new(match &file.method {
+                Some(Method::Rc4(_)) => "RC4",
+                Some(Method::ScrambledGzip(_)) => "scrambled",
+                None => file.content.kind.text(),
             }),
             Cell::number(size(file.size), file.size),
             Cell::new(&file.name),
@@ -599,12 +653,32 @@ impl Payload {
             }
             None => {}
         }
-        if file.content.defines > 0 {
-            let (defines, missing) = (file.content.defines, self.missing);
+        cells.extend(self.content_cells(&file.content));
+        cells
+    }
+
+    /// Formats a file in a bundle, for a row below the bundle's own.
+    fn part_cells(&self, part: &Part) -> Vec<Cell> {
+        let mut cells = vec![
+            Cell::new("holds").nested(),
+            Cell::number(size(part.size), part.size),
+            Cell::new(&part.name),
+        ];
+        if let Some(content) = &part.content {
+            cells.push(Cell::new(content.kind.text()));
+            cells.extend(self.content_cells(content));
+        }
+        cells
+    }
+
+    fn content_cells(&self, content: &Content) -> Vec<Cell> {
+        let mut cells = Vec::new();
+        if content.defines > 0 {
+            let (defines, missing) = (content.defines, self.missing);
             let text = format!("defines {defines} of {missing} missing classes");
             cells.push(Cell::good(text));
         }
-        cells.extend(file.content.notes.iter().map(Cell::new));
+        cells.extend(content.notes.iter().map(Cell::new));
         cells
     }
 }

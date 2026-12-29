@@ -55,8 +55,17 @@ impl Output {
     /// holds only dex files is saved as those files, unless they are larger than
     /// `MAX_DEXES`. Any other payload is saved whole.
     pub fn save(&mut self, name: &str, data: &[u8]) -> Vec<Saved> {
-        let name = self.unique(&safe_name(name));
-        if let Some(dexes) = only_dexes(data) {
+        let dexes = only_dexes(data);
+        let extension = match open_zip(data) {
+            _ if dexes.is_some() || is_dex(data) => ".dex",
+            Some((zip, _)) if zip.by_name(b"AndroidManifest.xml").is_some() => ".apk",
+            Some(_) => ".zip",
+            None => ".elf",
+        };
+        // `b.apk` keeps its name instead of becoming `b.apk.apk`.
+        let name = safe_name(name);
+        let name = self.unique(name.strip_suffix(extension).unwrap_or(&name));
+        if let Some(dexes) = dexes {
             let count = dexes.len();
             return (1..)
                 .zip(dexes)
@@ -66,13 +75,7 @@ impl Output {
                 })
                 .collect();
         }
-        let extension = match open_zip(data) {
-            _ if is_dex(data) => "dex",
-            Some((zip, _)) if zip.by_name(b"AndroidManifest.xml").is_some() => "apk",
-            Some(_) => "zip",
-            None => "elf",
-        };
-        vec![self.write(&format!("{name}.{extension}"), data)]
+        vec![self.write(&format!("{name}{extension}"), data)]
     }
 
     /// Returns `name`, with a number if an earlier payload has the same one.

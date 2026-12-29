@@ -70,6 +70,9 @@ An app that is not packed looks like this:
 
 - `looks encrypted` means that the content looks random. Compressed data of a
   type apkripper does not know looks the same.
+- `scrambled` means that the file held a gzip stream whose bytes were changed with
+  XOR and addition, as the RatHat family does. The row shows the calculation that
+  undoes it. A `holds` row below it is a file found inside.
 - `unchanged` means that the file matches the hash in its v2 or v3 signature.
   apkripper does not verify the signature itself.
 
@@ -79,7 +82,8 @@ An app that is not packed looks like this:
 ## Saving payloads
 
 `--extract` saves decrypted payloads, hidden dex files, and hidden zip and APK
-files that contain a dex. A zip that holds only dex files is saved as separate
+files that contain a dex. From a scrambled file or its bundle, it saves only dex
+files, and zip and APK files that contain a dex. A zip that holds only dex files is saved as separate
 dex files, ready for `jadx`.
 
 Saved files are not executable. Files that already exist are never changed.
@@ -93,6 +97,7 @@ Saved files are not executable. Files that already exist are never changed.
 - [x] Find the classes missing from a packed app
 - [x] Find files that hold or could be hiding code
 - [x] Decrypt RC4 payloads with keys from the app's strings
+- [x] Open gzip payloads scrambled with XOR and addition
 - [x] Report damage in the zip, manifest and resource table
 - [x] Prebuilt Linux binaries
 - [x] Show the code that loads each payload

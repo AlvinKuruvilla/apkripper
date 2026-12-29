@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output},
 };
 
-use common::{add, encrypted, noise, packed, with_added, zip_of};
+use common::{add, encrypted, noise, packed, scrambled, with_added, zip_of};
 
 /// An empty directory for one test.
 fn directory(name: &str) -> PathBuf {
@@ -167,4 +167,61 @@ fn nothing_is_created_without_readable_code() {
         assert!(report.contains(&format!("payload\t{line}\n")), "{report}");
         assert!(names(&work).is_empty());
     }
+}
+
+/// A bundle in the layout that `bundle.rs` describes.
+fn bundle(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let len = |len: usize| u32::try_from(len).unwrap().to_be_bytes();
+    let mut out = len(files.len()).to_vec();
+    for (name, content) in files {
+        out.extend(len(name.len()));
+        out.extend(name.as_bytes());
+        out.extend(len(content.len()));
+        out.extend(*content);
+    }
+    out
+}
+
+#[test]
+fn code_in_a_scrambled_bundle_is_listed_and_saved() {
+    let (apk, dex) = packed("bundle.apk");
+    let manifest: (&str, &[u8]) = ("AndroidManifest.xml", b"");
+    let filler = noise(150_000);
+    let second = zip_of(&[manifest, ("classes.dex", &dex), ("filler", &filler)]);
+    let files: [(&str, &[u8]); 3] = [
+        ("b.apk", &second),
+        ("page.html", b"<html>"),
+        ("../../up", &dex),
+    ];
+    let mut cut = bundle(&files);
+    cut.pop();
+    add(
+        &apk,
+        &[
+            ("assets/data", &scrambled([208, 33, 178], &bundle(&files))),
+            ("assets/cut", &scrambled([208, 33, 178], &cut)),
+        ],
+    );
+    let work = directory("extract-bundle");
+    let output = apkripper(&work, &["--extract", "--directory", "out"], &apk);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(names(&work), ["out"]);
+    let saved = work.join("out");
+    assert_eq!(names(&saved), ["b.apk", "up.dex"]);
+    assert_eq!(fs::read(saved.join("b.apk")).unwrap(), second);
+    assert_eq!(fs::read(saved.join("up.dex")).unwrap(), dex);
+
+    let report = String::from_utf8(output.stdout).unwrap();
+    let (second, dex) = (second.len(), dex.len());
+    let rows = format!(
+        "\tholds 3 files
+payload\tholds\t{second}\tb.apk\tAPK\tdefines 1 of 1 missing classes
+payload\tholds\t6\tpage.html
+payload\tholds\t{dex}\t../../up\tdex\tdefines 1 of 1 missing classes
+payload\tsaved\tout/b.apk
+payload\tsaved\tout/up.dex
+"
+    );
+    assert!(report.contains(&rows), "{report}");
+    assert!(report.contains("of an unknown type\n"), "{report}");
 }
