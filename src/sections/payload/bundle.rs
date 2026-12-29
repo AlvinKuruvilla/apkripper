@@ -1,7 +1,7 @@
-//! Reads the bundle of files that the packer of the RatHat family hides in an app.
+//! Reads a bundle: one or more files stored one after another, each with its name
+//! and length.
 //!
-//! Its unpacker reads the bundle with `DataInputStream`, so every number is
-//! big-endian:
+//! The numbers are big-endian, as Java's `DataOutputStream` writes them:
 //!
 //! ```text
 //! +-------+-------------+------+--------------+---------+----

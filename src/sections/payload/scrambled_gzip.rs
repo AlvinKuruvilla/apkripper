@@ -1,9 +1,9 @@
 //! Finds and unpacks a gzip stream whose bytes were scrambled.
 //!
-//! The packer of the RatHat family stores its files this way. To unscramble a
-//! file, the unpacker computes `((byte ^ first) + add) ^ last` for every byte. The
-//! three numbers differ from app to app. Trying all of them finds the right ones
-//! without reading the unpacker's code.
+//! To unscramble a file, an unpacker computes `((byte ^ first) + add) ^ last` for
+//! every byte. Trying all values of the three numbers finds the right ones without
+//! reading the unpacker's code. The samples seen to use this calculation are from
+//! the RatHat family, where the numbers differ from app to app.
 //!
 //! # How does it work?
 //!
