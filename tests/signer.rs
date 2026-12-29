@@ -14,10 +14,12 @@ fn signers_are_listed_from_the_newest_scheme() {
 signer   sha256   681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d
          owner    CN=rsa-2048_2
          formats  v3.1
+         file     unchanged
 
          sha256   fb5dbd3c669af9fc236c6991e6387b7f11ff0590997f22d0f5c74ff40e04fca8
          owner    CN=rsa-2048
          formats  v1, v2, v3
+         file     unchanged
 ";
     assert!(report.contains(rows), "{report}");
 }
@@ -34,7 +36,24 @@ fn bytes_after_the_end_do_not_hide_the_signer() {
         report.contains("\nsigner   sha256   681b0e56a796350c"),
         "{report}"
     );
+    assert!(
+        report.contains("  file     changed after signing\n"),
+        "{report}"
+    );
     assert!(report.contains("extra bytes after the end"), "{report}");
+}
+
+#[test]
+fn an_edit_that_leaves_the_zip_valid_is_reported() {
+    let mut data = std::fs::read(fixture("v31-tgt-33-no-v3-attr.apk")).unwrap();
+    // The modification time in the first file's header.
+    data[10] ^= 1;
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("edited.apk");
+    std::fs::write(&path, data).unwrap();
+    let report = report(&path);
+    let changed = report.matches("  file     changed after signing\n").count();
+    assert_eq!(changed, 2, "{report}");
+    assert!(report.contains("tamper   none"), "{report}");
 }
 
 // In this APK, `SignerInfo` holds the issuer name as a PrintableString and the
@@ -64,7 +83,9 @@ fn v1_signer_is_found_despite_name_encoding_and_file_name_case() {
             "{report}"
         );
         assert!(
-            report.contains("  owner    CN=rsa-1024\n         formats  v1\n"),
+            report.contains(
+                "  owner    CN=rsa-1024\n         formats  v1\n         file     not checked\n"
+            ),
             "{report}"
         );
     }

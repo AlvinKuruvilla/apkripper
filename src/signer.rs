@@ -1,16 +1,19 @@
 //! Finds the signing certificates that the APK presents.
 //!
-//! The signatures are not verified. Android refuses an APK whose signature does
-//! not match, but it checks only the newest scheme that its version supports.
-//! Where that is v2 or v3, the v1 certificate need not belong to the signer, so
-//! the certificates are listed from the newest scheme to the oldest:
+//! The signatures are not verified. The hash of the file that a v2 or v3
+//! signature covers is compared with the file, which shows edits made after
+//! signing unless the editor also replaced the hash. Android refuses an APK
+//! whose signature does not match, but it checks only the newest scheme that
+//! its version supports. Where that is v2 or v3, the v1 certificate need not
+//! belong to the signer, so the certificates are listed from the newest scheme
+//! to the oldest:
 //! <https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/util/apk/ApkSignatureVerifier.java>
 
 use std::collections::HashSet;
 
 use apkscope::{
-    Apk,
-    sign::{Scheme, Signing, find_end, jar::JarDigest},
+    Apk, Platform,
+    sign::{self, DigestOutcome, Scheme, Signing, find_end, jar::JarDigest},
     zip::{AndroidReader, records::EocdRecord},
 };
 use x509_parser::{parse_x509_certificate, prelude::FromDer, x509::X509Name};
@@ -43,6 +46,10 @@ pub struct Certificate {
     pub subject: Option<String>,
     /// The signature schemes that use this certificate, newest first.
     pub schemes: Vec<&'static str>,
+    /// Whether the file still matches the hash in this certificate's v2 or v3
+    /// signature. `None` if there is no such signature or its hash cannot be
+    /// compared.
+    pub unchanged: Option<bool>,
     /// Which of Android's public test keys this is.
     pub public_key: Option<&'static str>,
 }
@@ -55,7 +62,10 @@ pub struct Signer {
 
 pub fn read(apk: &Apk<'_>) -> Signer {
     let mut signer = Signer::default();
-    match Signing::find(without_trailing_bytes(apk)) {
+    let data = without_trailing_bytes(apk);
+    // The signed hash covers the file to its last byte.
+    let extended = data.len() < apk.zip().data().len();
+    match Signing::find(data) {
         Ok(signing) => {
             for (name, scheme) in [
                 ("v3.2", Scheme::V32),
@@ -63,7 +73,7 @@ pub fn read(apk: &Apk<'_>) -> Signer {
                 ("v3", Scheme::V3),
                 ("v2", Scheme::V2),
             ] {
-                if let Err(e) = signer.read_scheme(&signing, name, scheme) {
+                if let Err(e) = signer.read_scheme(&signing, name, scheme, extended) {
                     signer.problems.push(format!("{name}: {e}"));
                 }
             }
@@ -94,6 +104,7 @@ impl Signer {
         signing: &Signing<'_>,
         name: &'static str,
         scheme: Scheme,
+        extended: bool,
     ) -> apkscope::Result<()> {
         let Some(block) = signing.scheme(scheme)? else {
             return Ok(());
@@ -101,8 +112,16 @@ impl Signer {
         for signer in block.signers()?.take(MAX_SIGNERS) {
             // The first certificate is the signer's own. Any others are the
             // ones that issued it.
-            match signer?.certificates().next() {
-                Some(certificate) => self.add(name, certificate?.bytes),
+            let signer = signer?;
+            match signer.certificates().next() {
+                Some(certificate) => {
+                    let unchanged = if extended {
+                        Some(false)
+                    } else {
+                        matches_hash(signing, &signer)
+                    };
+                    self.add(name, certificate?.bytes, unchanged);
+                }
                 None => self.problems.push(format!("{name}: no certificate")),
             }
         }
@@ -141,7 +160,7 @@ impl Signer {
                         self.problems.push(format!("v1: no certificate in {name}"));
                     }
                     for certificate in certificates {
-                        self.add("v1", certificate);
+                        self.add("v1", certificate, None);
                     }
                 }
                 Err(e) => self.problems.push(format!("v1: {e:#}")),
@@ -149,7 +168,7 @@ impl Signer {
         }
     }
 
-    fn add(&mut self, scheme: &'static str, certificate: &[u8]) {
+    fn add(&mut self, scheme: &'static str, certificate: &[u8], unchanged: Option<bool>) {
         let digest = JarDigest::Sha256.compute(certificate);
         let sha256: String = digest
             .as_bytes()
@@ -160,6 +179,11 @@ impl Signer {
             if !known.schemes.contains(&scheme) {
                 known.schemes.push(scheme);
             }
+            // One mismatch is enough to show that the file was edited.
+            known.unchanged = match (known.unchanged, unchanged) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (a, b) => a.or(b),
+            };
             return;
         }
         let subject = parse_x509_certificate(certificate)
@@ -173,8 +197,24 @@ impl Signer {
             sha256,
             subject,
             schemes: vec![scheme],
+            unchanged,
             public_key,
         });
+    }
+}
+
+/// Compares the file with the hash that Android would check for `signer`: the
+/// one listed under the same algorithm as its strongest signature.
+fn matches_hash(signing: &Signing<'_>, signer: &sign::Signer<'_>) -> Option<bool> {
+    let signature = signer.best_signature(Platform::LATEST).ok()??;
+    let hash = signer
+        .digests()
+        .flatten()
+        .find(|hash| hash.alg == signature.alg)?;
+    match signing.check(&hash, Platform::LATEST)? {
+        DigestOutcome::Match => Some(true),
+        DigestOutcome::Mismatch { .. } => Some(false),
+        DigestOutcome::Uncomputable(_) => None,
     }
 }
 

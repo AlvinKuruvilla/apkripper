@@ -115,6 +115,12 @@ fn write_signer(out: &mut String, signer: &signer::Signer) -> fmt::Result {
         let formats: Vec<_> = certificate.schemes.iter().rev().copied().collect();
         writeln!(out, "\n         owner    {}", Safe(owner))?;
         writeln!(out, "         formats  {}", formats.join(", "))?;
+        let file = match certificate.unchanged {
+            Some(true) => "unchanged",
+            Some(false) => "changed after signing",
+            None => "not checked",
+        };
+        writeln!(out, "         file     {file}")?;
     }
     for problem in &signer.problems {
         writeln!(out, "  problem  {}", Safe(problem))?;
