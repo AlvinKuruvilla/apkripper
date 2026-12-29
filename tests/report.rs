@@ -326,6 +326,18 @@ signer   681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d  v3.1
     assert!(report.contains(rows), "{report}");
 }
 
+#[test]
+fn bytes_after_the_end_do_not_hide_the_signer() {
+    let original = fixture("v31-tgt-33-no-v3-attr.apk");
+    let mut data = std::fs::read(&original).unwrap();
+    data.extend(b" \n");
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trailing.apk");
+    std::fs::write(&path, data).unwrap();
+    let report = report(&path);
+    assert!(report.contains("\nsigner   681b0e56a796350c"), "{report}");
+    assert!(report.contains("extra bytes after the end"), "{report}");
+}
+
 // In this APK, `SignerInfo` holds the issuer name as a PrintableString and the
 // certificate holds it as a UTF8String. The copy has `cert.rsa` and `cert.sf`
 // in lower case, which Android accepts.

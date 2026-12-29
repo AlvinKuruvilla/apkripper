@@ -10,8 +10,8 @@ use std::collections::HashSet;
 
 use apkscope::{
     Apk,
-    sign::{Scheme, Signing, jar::JarDigest},
-    zip::AndroidReader,
+    sign::{Scheme, Signing, find_end, jar::JarDigest},
+    zip::{AndroidReader, records::EocdRecord},
 };
 use x509_parser::{parse_x509_certificate, prelude::FromDer, x509::X509Name};
 
@@ -55,7 +55,7 @@ pub struct Signer {
 
 pub fn read(apk: &Apk<'_>) -> Signer {
     let mut signer = Signer::default();
-    match Signing::find(apk.zip().data()) {
+    match Signing::find(without_trailing_bytes(apk)) {
         Ok(signing) => {
             for (name, scheme) in [
                 ("v3.2", Scheme::V32),
@@ -72,6 +72,20 @@ pub fn read(apk: &Apk<'_>) -> Signer {
     }
     signer.read_v1(apk);
     signer
+}
+
+/// Returns the APK up to the end of its zip end record. Android looks for that
+/// record at the very end of the file, as `Signing::find` does, so one byte
+/// added after it hides the signing block from both. The certificate still
+/// says who signed the file before the byte was added.
+fn without_trailing_bytes<'a>(apk: &Apk<'a>) -> &'a [u8] {
+    let data = apk.zip().data();
+    if find_end(data).is_some() {
+        return data;
+    }
+    let record = apk.zip().eocd();
+    let end = record.offset() + EocdRecord::SIZE + usize::from(record.comment_len());
+    data.get(..end).unwrap_or(data)
 }
 
 impl Signer {
