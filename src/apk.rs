@@ -15,6 +15,10 @@ use apkscope::{
     zip::{AndroidReader, Entry},
 };
 
+/// The most bytes that one compressed file can unpack to. [`limits`] gives the
+/// reasons.
+pub const MAX_INFLATED: usize = 512 << 20;
+
 /// Bounds on the work one APK can cause. Except for the string limit, which
 /// comes from the JVM, all values are arbitrary, chosen far above what real
 /// apps need. A lower value makes a large app unreadable. A higher one lets a
@@ -22,7 +26,7 @@ use apkscope::{
 pub fn limits() -> Limits {
     Limits::NONE
         .with_zip_entries(1_000_000)
-        .with_inflate_bytes(512 << 20)
+        .with_inflate_bytes(MAX_INFLATED as u64)
         .with_xml_depth(256)
         .with_xml_nodes(10_000_000)
         .with_table_items(10_000_000)

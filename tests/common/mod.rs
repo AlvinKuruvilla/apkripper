@@ -12,6 +12,7 @@ use std::{
     process::Command,
 };
 
+use flate2::{Compression, write::GzEncoder};
 use rc4::{KeyInit, Rc4, StreamCipher};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -112,6 +113,21 @@ pub fn encrypted(key: &str, mut data: Vec<u8>) -> Vec<u8> {
     let mut cipher = Rc4::new_from_slice(key.as_bytes()).unwrap();
     cipher.apply_keystream(&mut data);
     data
+}
+
+/// Packs `data` with gzip and maps each byte of the stream so that
+/// `((byte ^ first) + add) ^ last` gives it back. The result has the layout of
+/// RatHat's files: 24 random bytes, the length, the stream, and more random
+/// bytes.
+pub fn scrambled([first, add, last]: [u8; 3], data: &[u8]) -> Vec<u8> {
+    let mut stream = GzEncoder::new(Vec::new(), Compression::best());
+    stream.write_all(data).unwrap();
+    let mut stream = stream.finish().unwrap();
+    for byte in &mut stream {
+        *byte = (*byte ^ last).wrapping_sub(add) ^ first;
+    }
+    let len = u32::try_from(stream.len()).unwrap().to_be_bytes();
+    [&noise(24)[..], &len, &stream, &noise(1000)].concat()
 }
 
 /// Copies `clean.apk` to `copy_name` with its only component missing from

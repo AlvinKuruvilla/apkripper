@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{add, encrypted, noise, packed, report, screen, with_added, with_changed, zip_of};
+use common::{
+    add, encrypted, noise, packed, report, scrambled, screen, with_added, with_changed, zip_of,
+};
 
 /// The lines of the piped `payload` section, without the section name.
 fn payload(report: &str) -> Vec<&str> {
@@ -34,6 +36,50 @@ fn rc4_key_is_found_among_the_strings_of_the_app() {
         format!("looks encrypted\t{dex}\tassets/c.json\tno RC4 key found"),
     ] {
         assert!(payload(&report).contains(&row.as_str()), "{report}");
+    }
+}
+
+#[test]
+fn scrambled_gzip_is_opened_without_its_numbers() {
+    let (apk, original) = packed("scrambled.apk");
+    let dex = [original, noise(150_000)].concat();
+    let missing = "defines 1 of 1 missing classes";
+    // The numbers that scramble each file, and those that the report shows.
+    // They can differ and still unscramble it.
+    let cases = [
+        ("a", [208, 33, 178], "XOR 47, add 95, XOR 205"),
+        ("b", [31, 67, 38], "XOR 31, add 67, XOR 38"),
+        ("c", [90, 0, 0], "XOR 90"),
+        ("d", [0, 200, 0], "add 72, XOR 128"),
+        ("e", [0, 0, 0], "not changed"),
+    ];
+    let files = cases.map(|(name, numbers, _)| (name, scrambled(numbers, &dex)));
+    let mut damaged = files[0].1.clone();
+    // Inside the stream, so its checksum does not match.
+    damaged[100_000] ^= 1;
+    let unknown = scrambled([1, 2, 3], &noise(150_000));
+    let mut added: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (*n, &d[..])).collect();
+    added.push(("damaged", &damaged));
+    added.push(("unknown", &unknown));
+    add(&apk, &added);
+
+    let report = report(&apk);
+    let rows = payload(&report);
+    for ((name, _, shown), (_, data)) in cases.iter().zip(&files) {
+        let row = format!("scrambled\t{}\t{name}\t{shown}\t{missing}", data.len());
+        assert!(rows.contains(&row.as_str()), "{report}");
+    }
+    for row in [
+        format!(
+            "looks encrypted\t{}\tdamaged\tno RC4 key found",
+            damaged.len()
+        ),
+        format!(
+            "scrambled\t{}\tunknown\tadd 2, XOR 2\tholds 150 KB of an unknown type",
+            unknown.len()
+        ),
+    ] {
+        assert!(rows.contains(&row.as_str()), "{report}");
     }
 }
 

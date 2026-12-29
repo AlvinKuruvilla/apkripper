@@ -67,6 +67,7 @@ dependencies = [
  "anyhow",
  "apkscope",
  "clap",
+ "flate2",
  "rc4",
  "unicode-width",
  "x509-parser",

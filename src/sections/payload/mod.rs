@@ -12,8 +12,9 @@
 //! - a large zip that cannot be read, or one with a lot of data after its end
 //! - a large file of an unknown type that is as random as encrypted data
 //!
-//! For the last kind, `decrypt` looks for an RC4 key. A key is shown only if the
-//! decrypted file passes [`opens`].
+//! For the last kind, `scrambled_gzip` looks for a gzip stream whose bytes were
+//! scrambled, and `decrypt` looks for an RC4 key. A key is shown only
+//! if the decrypted file passes [`opens`].
 //!
 //! # Trade-offs
 //!
@@ -28,6 +29,7 @@
 mod decrypt;
 mod extract;
 mod formats;
+mod scrambled_gzip;
 
 use std::{
     borrow::Cow,
@@ -47,6 +49,7 @@ use crate::{
     sections::entry::{self, Entry},
 };
 use extract::{Outcome, Output, Saved};
+use scrambled_gzip::Scramble;
 
 /// The size in bytes from which these are listed: a file that looks encrypted,
 /// a zip that cannot be read, and data after the end of a zip or dex. In the
@@ -84,14 +87,24 @@ pub enum Kind {
     Zip,
     /// Unknown type and looks encrypted.
     Encrypted,
+    /// Unknown type, found inside a scrambled file.
+    Unknown,
+}
+
+/// How to get the content of a file that looks encrypted.
+pub enum Method {
+    /// Decrypt it with this RC4 key.
+    Rc4(String),
+    /// Unscramble the gzip stream in it and unpack that.
+    ScrambledGzip(Scramble),
 }
 
 pub struct File {
     pub name: String,
     pub size: usize,
-    /// The RC4 key that decrypts the file.
-    pub key: Option<String>,
-    /// What is in the file. If there is a `key`, this is after decryption.
+    /// How the file was opened, if it looked encrypted.
+    pub method: Option<Method>,
+    /// What is in the file. If there is a `method`, this is after using it.
     pub content: Content,
     /// The position in the APK's list of files.
     index: usize,
@@ -179,13 +192,20 @@ pub fn read(apk: &Apk<'_>, dex_files: &[DexFile<'_>], entry: Option<&Entry>) -> 
         } else {
             classify(&data, &missing, &mut unpacked)
         };
-        let Some(content) = found else {
+        let Some(mut content) = found else {
             continue;
         };
         let name = entry.name_str().into_owned();
         // A zip can list the same file many times.
         if seen.insert((name.clone(), data.len())) {
-            if content.kind == Kind::Encrypted {
+            let mut method = None;
+            if content.kind == Kind::Encrypted
+                && let Some((scramble, inner)) =
+                    scrambled_gzip::find(&data, MAX_UNPACKED, &mut unpacked)
+            {
+                content = classify_inner(&inner, &missing, &mut unpacked);
+                method = Some(Method::ScrambledGzip(scramble));
+            } else if content.kind == Kind::Encrypted {
                 encrypted.push(Encrypted {
                     file: files.len(),
                     entry,
@@ -195,7 +215,7 @@ pub fn read(apk: &Apk<'_>, dex_files: &[DexFile<'_>], entry: Option<&Entry>) -> 
             files.push(File {
                 name,
                 size: data.len(),
-                key: None,
+                method,
                 content,
                 index: i,
                 saved: Vec::new(),
@@ -276,7 +296,7 @@ fn decrypt_files(
             // listed, because it was encrypted.
             file.content = found.unwrap_or_else(|| Content::new(Kind::Zip));
             file.content.save = true;
-            file.key = Some(key.clone());
+            file.method = Some(Method::Rc4(key.clone()));
             false
         });
     }
@@ -316,6 +336,18 @@ fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Conte
     }
     (!formats::is_known(data) && data.len() >= MIN_HIDDEN && entropy(data) >= MIN_ENTROPY)
         .then(|| Content::new(Kind::Encrypted))
+}
+
+/// Like [`classify`], for the content of a scrambled file. That is listed whatever
+/// it is, because the app hides it.
+fn classify_inner(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Content {
+    match classify(data, missing, unpacked) {
+        Some(content) if content.kind != Kind::Encrypted => content,
+        _ => Content {
+            notes: vec![format!("holds {} of an unknown type", size(data.len()))],
+            ..Content::new(Kind::Unknown)
+        },
+    }
 }
 
 fn classify_zip(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Content> {
@@ -473,8 +505,12 @@ impl Payload {
             };
             match apk::read(apk, &entry, AndroidReader::Extraction) {
                 Ok(mut data) => {
-                    if let Some(key) = &file.key {
-                        decrypt::rc4(key, &mut data);
+                    match &file.method {
+                        Some(Method::Rc4(key)) => decrypt::rc4(key, &mut data),
+                        Some(Method::ScrambledGzip(scramble)) => {
+                            data = scramble.unpack(&data);
+                        }
+                        None => {}
                     }
                     file.saved = output.save(&file.name, &data);
                 }
@@ -495,7 +531,7 @@ impl Payload {
     /// share a row, because apps also ship ordinary programs and libraries
     /// outside `lib/`.
     pub fn section(&self, all: bool) -> Section {
-        let is_elf = |file: &&File| file.content.kind == Kind::Elf && file.key.is_none();
+        let is_elf = |file: &&File| file.content.kind == Kind::Elf && file.method.is_none();
         let elf_count = self.files.iter().filter(is_elf).count();
         let share_elf = !all && elf_count > 1;
 
@@ -538,19 +574,23 @@ impl Payload {
 
     fn cells(&self, file: &File) -> Vec<Cell> {
         let mut cells = vec![
-            Cell::new(match file.content.kind {
-                _ if file.key.is_some() => "RC4",
-                Kind::Dex => "dex",
-                Kind::Elf => "ELF",
-                Kind::Apk => "APK",
-                Kind::Zip => "zip",
-                Kind::Encrypted => "looks encrypted",
+            Cell::new(match (&file.method, file.content.kind) {
+                (Some(Method::Rc4(_)), _) => "RC4",
+                (Some(Method::ScrambledGzip(_)), _) => "scrambled",
+                (None, Kind::Dex) => "dex",
+                (None, Kind::Elf) => "ELF",
+                (None, Kind::Apk) => "APK",
+                (None, Kind::Zip) => "zip",
+                (None, Kind::Encrypted) => "looks encrypted",
+                (None, Kind::Unknown) => "unknown",
             }),
             Cell::number(size(file.size), file.size),
             Cell::new(&file.name),
         ];
-        if let Some(key) = &file.key {
-            cells.push(Cell::new(format!("key \"{key}\"")));
+        match &file.method {
+            Some(Method::Rc4(key)) => cells.push(Cell::new(format!("key \"{key}\""))),
+            Some(Method::ScrambledGzip(scramble)) => cells.push(Cell::new(scramble.to_string())),
+            None => {}
         }
         if file.content.defines > 0 {
             let (defines, missing) = (file.content.defines, self.missing);
