@@ -141,15 +141,30 @@ fn names_from_the_apk_cannot_leave_the_directory() {
 
 #[test]
 fn nothing_is_created_without_readable_code() {
-    let apk = with_added("extract-none.apk", &[]);
-    add(&apk, &[("assets/unknown.json", &noise(150_000))]);
-    let work = directory("extract-none");
-    let output = apkripper(&work, &["--extract"], &apk);
-    assert!(output.status.success(), "{output:?}");
-    let report = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        report.contains("payload\tnothing to save: no readable code\n"),
-        "{report}"
-    );
-    assert!(names(&work).is_empty());
+    let unknown = noise(150_000);
+    let one: &[(&str, &[u8])] = &[("assets/unknown.json", &unknown)];
+    let two: &[(&str, &[u8])] = &[one[0], ("assets/other.json", &unknown)];
+    let cases = [
+        ("none", &[][..], "nothing to save: no readable code"),
+        (
+            "one",
+            one,
+            "nothing saved: 1 file looks encrypted, no key found",
+        ),
+        (
+            "two",
+            two,
+            "nothing saved: 2 files look encrypted, no key found",
+        ),
+    ];
+    for (case, files, line) in cases {
+        let apk = with_added(&format!("extract-{case}.apk"), &[]);
+        add(&apk, files);
+        let work = directory(&format!("extract-{case}"));
+        let output = apkripper(&work, &["--extract"], &apk);
+        assert!(output.status.success(), "{output:?}");
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.contains(&format!("payload\t{line}\n")), "{report}");
+        assert!(names(&work).is_empty());
+    }
 }

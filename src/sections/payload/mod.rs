@@ -506,7 +506,15 @@ impl Payload {
             rows.extend(file.saved.iter().map(saved_cells));
         }
         if self.extracted && self.files.iter().all(|file| file.saved.is_empty()) {
-            rows.push(vec![Cell::new("nothing to save: no readable code")]);
+            let encrypted = self
+                .files
+                .iter()
+                .filter(|file| file.content.kind == Kind::Encrypted);
+            rows.push(vec![Cell::new(match encrypted.count() {
+                0 => "nothing to save: no readable code".into(),
+                1 => "nothing saved: 1 file looks encrypted, no key found".into(),
+                count => format!("nothing saved: {count} files look encrypted, no key found"),
+            })]);
         }
         if share_elf {
             let total = self.files.iter().filter(is_elf).map(|file| file.size).sum();
