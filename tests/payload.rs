@@ -103,6 +103,15 @@ fn zips_that_hide_data_are_listed() {
 }
 
 #[test]
+fn godot_texture_does_not_look_encrypted() {
+    let apk = with_added("godot.apk", &[]);
+    let texture = [&b"GST2"[..], &noise(150_000)].concat();
+    add(&apk, &[("assets/icon.ctex", &texture)]);
+    let report = report(&apk);
+    assert_eq!(payload(&report), ["none"], "{report}");
+}
+
+#[test]
 fn data_after_the_end_of_an_app_dex_is_listed() {
     let apk = with_changed("dex-tail.apk", "classes.dex", |dex| {
         [dex, noise(150_000)].concat()

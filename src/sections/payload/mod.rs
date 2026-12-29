@@ -65,7 +65,7 @@ const MAX_UNPACKED: usize = 4 << 30;
 
 /// First bytes of file types that can look encrypted because they are
 /// compressed.
-const KNOWN: [&[u8]; 18] = [
+const KNOWN: [&[u8]; 19] = [
     b"\x89PNG",
     b"\xff\xd8\xff",
     b"GIF8",
@@ -84,6 +84,8 @@ const KNOWN: [&[u8]; 18] = [
     b"\x28\xb5\x2f\xfd",
     b"7z\xbc\xaf",
     b"pro\0",
+    // A 2D texture of the Godot 4 game engine.
+    b"GST2",
 ];
 
 pub struct Payload {
@@ -150,7 +152,7 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
     let components = entry.map_or(&[][..], |entry| &entry.components);
     let missing: Wanted = components
         .iter()
-        .filter(|row| row.dex.is_none())
+        .filter(|row| row.is_missing())
         .map(|row| (entry::descriptor(&row.class), None))
         .collect();
     let zip = apk.zip();
