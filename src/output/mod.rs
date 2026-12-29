@@ -41,6 +41,7 @@ pub struct Cell {
     style: Style,
     /// The exact value of a number that `text` rounds.
     number: Option<usize>,
+    nested: bool,
 }
 
 impl Cell {
@@ -49,6 +50,16 @@ impl Cell {
             text: text.into(),
             style: Style::new(),
             number: None,
+            nested: false,
+        }
+    }
+
+    /// Makes this the first cell of a row that belongs to the row above. A
+    /// screen indents the row further and does not align its columns.
+    pub fn nested(self) -> Self {
+        Cell {
+            nested: true,
+            ..self
         }
     }
 
@@ -154,13 +165,17 @@ pub fn screen(sections: &[Section]) -> String {
                 let widths: Vec<usize> = (0..*aligned)
                     .map(|column| {
                         // A row with a single cell is a sentence, not a column.
-                        let cells = rows.iter().filter(|row| row.len() > 1);
+                        let cells = rows.iter().filter(|row| row.len() > 1 && !row[0].nested);
                         let cells = cells.filter_map(|row| row.get(column));
                         cells.map(Cell::width).max().unwrap_or(0)
                     })
                     .collect();
                 for row in rows {
-                    write_cells(&mut out, row, 2, &widths);
+                    if row.first().is_some_and(|cell| cell.nested) {
+                        write_cells(&mut out, row, 4, &[]);
+                    } else {
+                        write_cells(&mut out, row, 2, &widths);
+                    }
                 }
             }
             Body::Records(records) => {

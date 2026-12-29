@@ -9,7 +9,7 @@ mod sections;
 
 use std::{
     io::{self, IsTerminal as _, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
@@ -30,16 +30,32 @@ struct Args {
     /// Use the screen layout even when the output is not a terminal
     #[arg(short, long)]
     pretty: bool,
-    /// List every component in the screen layout. The piped layout always does
+    /// List every component and ELF file in the screen layout. The piped layout
+    /// always does
     #[arg(short, long)]
     all: bool,
+    /// Save decrypted payloads, hidden dex files, and hidden zip and APK files
+    /// that contain a dex
+    #[arg(short, long)]
+    extract: bool,
+    /// Where to save payloads [default: for app.apk, app.extracted in the
+    /// current directory]
+    #[arg(short, long, requires = "extract")]
+    directory: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let data = std::fs::read(&args.apk).with_context(|| format!("read {}", args.apk.display()))?;
     let screen = args.pretty || io::stdout().is_terminal();
-    let sections = report(&data, args.all || !screen)?;
+    let directory = args.extract.then(|| {
+        args.directory.unwrap_or_else(|| {
+            let mut name = args.apk.file_stem().unwrap_or_default().to_owned();
+            name.push(".extracted");
+            name.into()
+        })
+    });
+    let (sections, failed) = report(&data, args.all || !screen, directory.as_deref())?;
     let report = if screen {
         output::screen(&sections)
     } else {
@@ -48,12 +64,19 @@ fn main() -> Result<()> {
     // This stream removes the colors for a pipe, a dumb terminal or `NO_COLOR`.
     match anstream::stdout().write_all(report.as_bytes()) {
         // The reader closed the pipe, as `head` does.
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        result => result.context("write the report"),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+        result => result.context("write the report")?,
     }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} not saved; the payload section says why"
+    );
+    Ok(())
 }
 
-fn report(data: &[u8], all: bool) -> Result<Vec<Section>> {
+/// Returns the sections, and how many paths could not be written. Payloads are
+/// saved to `directory` if there is one.
+fn report(data: &[u8], all: bool, directory: Option<&Path>) -> Result<(Vec<Section>, usize)> {
     let limits = apk::limits();
     let apk = Apk::parse(data, &limits).context("open the APK")?;
     let mut sections = Vec::new();
@@ -90,26 +113,32 @@ fn report(data: &[u8], all: bool) -> Result<Vec<Section>> {
         Ok(document) => Manifest::new(document).context("parse AndroidManifest.xml"),
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
+    let mut payload;
     match parsed {
         Ok(parsed) => {
             sections.push(pkg::read(&parsed, &resources).section());
             sections.push(signer);
             let entry = entry::read(&apk, &parsed, &resources);
             sections.push(entry.section(all));
-            sections.push(payload::read(&apk, Some(&entry)).section(all));
+            payload = payload::read(&apk, Some(&entry));
         }
         Err(e) => {
             sections.push(problem(&e));
             sections.push(signer);
-            sections.push(payload::read(&apk, None).section(all));
+            payload = payload::read(&apk, None);
         }
     }
+
+    if let Some(directory) = directory {
+        payload.extract(&apk, directory);
+    }
+    sections.push(payload.section(all));
 
     let table = table_bytes.as_ref().ok().and_then(Option::as_deref);
     let manifest = manifest.as_deref().ok();
     let rows = tamper::read(&apk, manifest, document.as_ref().ok(), table);
     sections.push(tamper::section(&rows));
-    Ok(sections)
+    Ok((sections, payload.failed()))
 }
 
 /// Builds the section that says why the manifest or the resource table could

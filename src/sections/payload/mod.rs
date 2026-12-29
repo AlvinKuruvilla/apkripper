@@ -26,10 +26,12 @@
 //! report then gives the number of files left unread.
 
 mod decrypt;
+mod extract;
 
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    path::Path,
 };
 
 use apkscope::{
@@ -42,6 +44,7 @@ use crate::{
     output::{Body, Cell, Section},
     sections::entry::{self, Entry},
 };
+use extract::{Outcome, Output, Saved};
 
 /// The size in bytes from which these are listed: a file that looks encrypted,
 /// a zip that cannot be read, and data after the end of a zip or dex. In the
@@ -90,6 +93,8 @@ pub struct Payload {
     /// How many classes named in the manifest are in none of the app's own dex
     /// files.
     missing: usize,
+    /// Whether [`Payload::extract`] ran.
+    extracted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,22 +110,39 @@ pub enum Kind {
 pub struct File {
     pub name: String,
     pub size: usize,
-    /// The type of the file. If there is a `key`, the type after decryption.
-    pub kind: Kind,
     /// The RC4 key that decrypts the file.
     pub key: Option<String>,
+    /// What is in the file. If there is a `key`, this is after decryption.
+    pub content: Content,
+    /// The position in the APK's list of files.
+    index: usize,
+    /// Each path that [`Payload::extract`] tried to write for this file.
+    pub saved: Vec<Saved>,
+}
+
+pub struct Content {
+    pub kind: Kind,
     /// How many of the missing classes the file defines.
     pub defines: usize,
     /// What is wrong with the file.
     pub notes: Vec<String>,
+    /// Whether [`Payload::extract`] tries to save the file.
+    save: bool,
+}
+
+impl Content {
+    fn new(kind: Kind) -> Self {
+        Content {
+            kind,
+            defines: 0,
+            notes: Vec::new(),
+            save: false,
+        }
+    }
 }
 
 /// The missing classes, in the form that [`entry::search`] takes.
 type Wanted = HashMap<String, Option<String>>;
-
-/// The kind of a [`File`], the number of missing classes it defines, and its
-/// notes.
-type Found = (Kind, usize, Vec<String>);
 
 /// Checks the files in `apk`. `entry` is `None` if the manifest is unreadable,
 /// so no file can then be matched to the missing classes.
@@ -171,13 +193,13 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
         } else {
             classify(&data, &missing, &mut unpacked)
         };
-        let Some((kind, defines, notes)) = found else {
+        let Some(content) = found else {
             continue;
         };
         let name = entry.name_str().into_owned();
         // A zip can list the same file many times.
         if seen.insert((name.clone(), data.len())) {
-            if kind == Kind::Encrypted {
+            if content.kind == Kind::Encrypted {
                 encrypted.push(Encrypted {
                     file: files.len(),
                     entry,
@@ -187,10 +209,10 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
             files.push(File {
                 name,
                 size: data.len(),
-                kind,
                 key: None,
-                defines,
-                notes,
+                content,
+                index: i,
+                saved: Vec::new(),
             });
         }
     }
@@ -201,11 +223,12 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
         });
     }
     decrypt_files(apk, &mut files, encrypted, &missing, &mut unpacked);
-    files.sort_by_key(|file| Reverse((file.defines, file.size)));
+    files.sort_by_key(|file| Reverse((file.content.defines, file.size)));
     Payload {
         files,
         problems,
         missing: missing.len(),
+        extracted: false,
     }
 }
 
@@ -257,13 +280,15 @@ fn decrypt_files(
             let file = &mut files[candidate.file];
             // `classify` returns `None` for a zip without a dex. The file stays
             // listed, because it was encrypted.
-            (file.kind, file.defines, file.notes) = found.unwrap_or((Kind::Zip, 0, Vec::new()));
+            file.content = found.unwrap_or_else(|| Content::new(Kind::Zip));
+            file.content.save = true;
             file.key = Some(key.clone());
             false
         });
     }
     for candidate in encrypted {
-        files[candidate.file].notes.push("no RC4 key found".into());
+        let notes = &mut files[candidate.file].content.notes;
+        notes.push("no RC4 key found".into());
     }
 }
 
@@ -279,12 +304,18 @@ fn opens(data: &[u8]) -> bool {
     open_zip(data).is_some()
 }
 
-fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Found> {
+fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Content> {
     if is_dex(data) {
-        return Some((Kind::Dex, count_defined(&[data], missing), Vec::new()));
+        return Some(Content {
+            defines: count_defined(&[data], missing),
+            save: true,
+            ..Content::new(Kind::Dex)
+        });
     }
     if data.starts_with(b"\x7fELF") {
-        return Some((Kind::Elf, 0, Vec::new()));
+        // Not saved, because apps also ship ordinary programs and libraries
+        // outside `lib/`.
+        return Some(Content::new(Kind::Elf));
     }
     if data.starts_with(b"PK\x03\x04") {
         return classify_zip(data, missing, unpacked);
@@ -293,13 +324,15 @@ fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Found
     let known =
         KNOWN.iter().any(|magic| data.starts_with(magic)) || data.get(4..8) == Some(b"ftyp");
     (!known && data.len() >= MIN_HIDDEN && entropy(data) >= MIN_ENTROPY)
-        .then(|| (Kind::Encrypted, 0, Vec::new()))
+        .then(|| Content::new(Kind::Encrypted))
 }
 
-fn classify_zip(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Found> {
+fn classify_zip(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Content> {
     let Some((zip, end)) = open_zip(data) else {
-        let notes = vec!["cannot be read".into()];
-        return (data.len() >= MIN_HIDDEN).then_some((Kind::Zip, 0, notes));
+        return (data.len() >= MIN_HIDDEN).then(|| Content {
+            notes: vec!["cannot be read".into()],
+            ..Content::new(Kind::Zip)
+        });
     };
     let mut notes = Vec::new();
     let mut dexes = Vec::new();
@@ -331,7 +364,12 @@ fn classify_zip(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<F
         None => Kind::Zip,
     };
     let dexes: Vec<&[u8]> = dexes.iter().map(Vec::as_slice).collect();
-    Some((kind, count_defined(&dexes, missing), notes))
+    Some(Content {
+        kind,
+        defines: count_defined(&dexes, missing),
+        notes,
+        save: !dexes.is_empty(),
+    })
 }
 
 /// Returns the zip at the start of `data` and the offset where it ends.
@@ -374,7 +412,7 @@ fn is_dex(data: &[u8]) -> bool {
 }
 
 /// Reports a lot of data after the end that a dex gives in its header.
-fn after_dex(data: &[u8]) -> Option<Found> {
+fn after_dex(data: &[u8]) -> Option<Content> {
     if !data.starts_with(b"dex\n") {
         return None;
     }
@@ -388,9 +426,9 @@ fn after_dex(data: &[u8]) -> Option<Found> {
     let header_size = field(36)?;
     let end = field(if header_size >= 120 { 112 } else { 32 })?;
     let after = data.len().saturating_sub(end);
-    (after >= MIN_HIDDEN).then(|| {
-        let note = format!("{} after the end", size(after));
-        (Kind::Dex, 0, vec![note])
+    (after >= MIN_HIDDEN).then(|| Content {
+        notes: vec![format!("{} after the end", size(after))],
+        ..Content::new(Kind::Dex)
     })
 }
 
@@ -431,16 +469,54 @@ fn size(bytes: usize) -> String {
 }
 
 impl Payload {
+    /// Saves to `directory` each decrypted file, and each dex, zip or APK that
+    /// was not encrypted and has a dex. The app's own dex files are left out.
+    /// The files are read from `apk` again, so that `read` does not have to keep
+    /// them all in memory.
+    pub fn extract(&mut self, apk: &Apk<'_>, directory: &Path) {
+        self.extracted = true;
+        let mut output = Output::new(directory);
+        for file in self.files.iter_mut().filter(|file| file.content.save) {
+            let Some(entry) = apk.zip().entry(file.index) else {
+                continue;
+            };
+            match apk::read(apk, &entry, AndroidReader::Extraction) {
+                Ok(mut data) => {
+                    if let Some(key) = &file.key {
+                        decrypt::rc4(key, &mut data);
+                    }
+                    file.saved = output.save(&file.name, &data);
+                }
+                Err(e) => self.problems.push(format!("{e:#}")),
+            }
+        }
+    }
+
+    /// Returns how many paths [`Payload::extract`] could not write.
+    pub fn failed(&self) -> usize {
+        let saved = self.files.iter().flat_map(|file| &file.saved);
+        saved
+            .filter(|saved| matches!(saved.outcome, Outcome::Failed(_)))
+            .count()
+    }
+
     /// Formats the files for the report. Unless `all` is set, several ELF files
     /// share a row, because apps also ship ordinary programs and libraries
     /// outside `lib/`.
     pub fn section(&self, all: bool) -> Section {
-        let is_elf = |file: &&File| file.kind == Kind::Elf && file.key.is_none();
+        let is_elf = |file: &&File| file.content.kind == Kind::Elf && file.key.is_none();
         let elf_count = self.files.iter().filter(is_elf).count();
         let share_elf = !all && elf_count > 1;
 
         let shown = self.files.iter().filter(|file| !share_elf || !is_elf(file));
-        let mut rows: Vec<_> = shown.map(|file| self.cells(file)).collect();
+        let mut rows = Vec::new();
+        for file in shown {
+            rows.push(self.cells(file));
+            rows.extend(file.saved.iter().map(saved_cells));
+        }
+        if self.extracted && self.files.iter().all(|file| file.saved.is_empty()) {
+            rows.push(vec![Cell::new("nothing to save: no readable code")]);
+        }
         if share_elf {
             let total = self.files.iter().filter(is_elf).map(|file| file.size).sum();
             rows.push(vec![
@@ -463,7 +539,7 @@ impl Payload {
 
     fn cells(&self, file: &File) -> Vec<Cell> {
         let mut cells = vec![
-            Cell::new(match file.kind {
+            Cell::new(match file.content.kind {
                 _ if file.key.is_some() => "RC4",
                 Kind::Dex => "dex",
                 Kind::Elf => "ELF",
@@ -477,12 +553,23 @@ impl Payload {
         if let Some(key) = &file.key {
             cells.push(Cell::new(format!("key \"{key}\"")));
         }
-        if file.defines > 0 {
-            let (defines, missing) = (file.defines, self.missing);
+        if file.content.defines > 0 {
+            let (defines, missing) = (file.content.defines, self.missing);
             let text = format!("defines {defines} of {missing} missing classes");
             cells.push(Cell::good(text));
         }
-        cells.extend(file.notes.iter().map(Cell::new));
+        cells.extend(file.content.notes.iter().map(Cell::new));
         cells
+    }
+}
+
+fn saved_cells(saved: &Saved) -> Vec<Cell> {
+    let path = Cell::new(saved.path.display().to_string());
+    match &saved.outcome {
+        Outcome::New => vec![Cell::new("saved").nested(), path],
+        Outcome::Unchanged => vec![Cell::new("already saved").nested(), path],
+        Outcome::Failed(reason) => {
+            vec![Cell::bad("not saved").nested(), path, Cell::new(reason)]
+        }
     }
 }
