@@ -42,9 +42,9 @@ fn truncated_manifest_keeps_the_part_before_the_cut() {
     );
 }
 
-/// Copies `clean.apk` to `copy_name` with another intent category in place of
-/// `LAUNCHER`, which `category` must not exceed in length.
-fn with_category(copy_name: &str, category: &str) -> PathBuf {
+/// Copies `clean.apk` to `copy_name` and changes strings in its manifest. Each
+/// change is an old string and a new one that is not longer.
+fn with_strings(copy_name: &str, changes: &[(&str, &str)]) -> PathBuf {
     // The string pool stores a UTF-16 length, the text and a zero.
     let pooled = |s: &str| {
         let units: Vec<u16> = s.encode_utf16().collect();
@@ -54,14 +54,36 @@ fn with_category(copy_name: &str, category: &str) -> PathBuf {
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>()
     };
-    let old = pooled("android.intent.category.LAUNCHER");
-    let new = pooled(&format!("android.intent.category.{category}"));
     with_changed(copy_name, "AndroidManifest.xml", |mut xml| {
-        // The new text fits in place, so no offset changes.
-        let at = xml.windows(old.len()).position(|w| w == old).unwrap();
-        xml[at..at + new.len()].copy_from_slice(&new);
+        for (old, new) in changes {
+            let (old, new) = (pooled(old), pooled(new));
+            assert!(new.len() <= old.len());
+            // The new text fits in place, so no offset changes.
+            let at = xml.windows(old.len()).position(|w| w == old).unwrap();
+            xml[at..at + new.len()].copy_from_slice(&new);
+        }
         xml
     })
+}
+
+fn with_category(copy_name: &str, category: &str) -> PathBuf {
+    let new = format!("android.intent.category.{category}");
+    with_strings(copy_name, &[("android.intent.category.LAUNCHER", &new)])
+}
+
+#[test]
+fn only_real_android_classes_count_as_framework() {
+    for (class, source) in [("ListActivity", "framework"), ("FakeActivity", "MISSING")] {
+        // The manifest names its activity `.MainActivity`, relative to the
+        // package name.
+        let changes = [
+            ("android.appsecurity.cts.tinyapp", "android.app"),
+            (".MainActivity", &format!(".{class}")),
+        ];
+        let report = report(&with_strings(&format!("{class}.apk"), &changes));
+        let row = format!("entry\t{source}\tlauncher\tandroid.app.{class}\n");
+        assert!(report.contains(&row), "{report}");
+    }
 }
 
 #[test]

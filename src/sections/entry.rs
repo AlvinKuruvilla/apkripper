@@ -4,7 +4,8 @@
 //! them at run time, but the manifest still has to name them. A class that is
 //! in the manifest and in no dex therefore suggests a packed app. In a packed
 //! app, the manifest classes that a dex still defines usually belong to the
-//! unpacker.
+//! unpacker. Android's own classes are in no dex of the APK either, so
+//! [`FRAMEWORK`] names the ones that a manifest can use directly.
 
 use std::{
     cmp::Reverse,
@@ -23,6 +24,44 @@ use crate::{
     output::{Body, Cell, Section},
 };
 
+/// The public classes of Android that a manifest can name without a subclass in
+/// the app. Without this list, an app that names `android.app.Application` would
+/// look packed.
+///
+/// These are the subclasses of `Application`, `Activity`, `Service`,
+/// `BroadcastReceiver`, `ContentProvider` and `AppComponentFactory`, and those
+/// classes themselves, that are not abstract in Android 16's list of public
+/// classes. Android cannot create an abstract class.
+/// <https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/core/api/current.txt>
+///
+/// A class that is absent from this list shows as missing. Accepting every name
+/// that starts with `android.` would instead let a packer hide a missing class
+/// under an invented name.
+const FRAMEWORK: [&str; 22] = [
+    "android.accounts.AccountAuthenticatorActivity",
+    "android.app.Activity",
+    "android.app.ActivityGroup",
+    "android.app.AliasActivity",
+    "android.app.AppComponentFactory",
+    "android.app.Application",
+    "android.app.ExpandableListActivity",
+    "android.app.ListActivity",
+    "android.app.NativeActivity",
+    "android.app.TabActivity",
+    "android.app.admin.DelegatedAdminReceiver",
+    "android.app.admin.DeviceAdminReceiver",
+    "android.app.admin.DeviceAdminService",
+    "android.appwidget.AppWidgetProvider",
+    "android.content.SearchRecentSuggestionsProvider",
+    "android.inputmethodservice.InputMethodService",
+    "android.net.VpnService",
+    "android.service.carrier.CarrierMessagingClientService",
+    "android.service.dreams.DreamService",
+    "android.service.quicksettings.TileService",
+    "android.service.voice.VoiceInteractionService",
+    "android.telephony.mbms.MbmsDownloadReceiver",
+];
+
 pub struct Entry {
     pub components: Vec<Row>,
     /// What could not be read. A class shown as missing may be in there.
@@ -32,8 +71,7 @@ pub struct Entry {
 pub struct Row {
     pub role: Role,
     pub class: String,
-    /// The dex that defines the class, or `None` if no readable dex does.
-    pub dex: Option<String>,
+    pub source: Source,
     /// The `<activity-alias>` that names this class as its target.
     pub alias: Option<String>,
     pub disabled: bool,
@@ -41,6 +79,16 @@ pub struct Row {
     /// `class` was read from. Android uses the first; other tools may show one
     /// of these.
     pub ignored_names: Vec<String>,
+}
+
+/// Where a class is defined.
+pub enum Source {
+    /// The name of the first dex in the APK that defines it.
+    Dex(String),
+    /// Android itself, for a class in [`FRAMEWORK`] that no readable dex
+    /// defines.
+    Framework,
+    Missing,
 }
 
 /// What a class is to Android. The order is the order a cold start from the
@@ -85,7 +133,7 @@ impl Entry {
     /// - A row with a duplicate attribute is never dropped or shared.
     pub fn section(&self, all: bool) -> Section {
         let mut rows: Vec<_> = self.components.iter().collect();
-        let missing = rows.iter().filter(|row| row.dex.is_none()).count();
+        let missing = rows.iter().filter(|row| row.is_missing()).count();
         let summary = match (missing, rows.len()) {
             (0, 1) => "1 component".into(),
             (0, total) => format!("{total} components"),
@@ -98,7 +146,7 @@ impl Entry {
         // would also reorder the rows of APKs with a smaller share missing than
         // any of the 55.
         if missing * 2 >= rows.len() {
-            rows.sort_by_key(|row| row.dex.is_none());
+            rows.sort_by_key(|row| row.is_missing());
         }
         let total = rows.len();
         if !all && missing == 0 {
@@ -174,12 +222,17 @@ fn with_shared_alias_rows(rows: &[&Row]) -> Vec<Vec<Cell>> {
 }
 
 impl Row {
+    pub fn is_missing(&self) -> bool {
+        matches!(self.source, Source::Missing)
+    }
+
     fn class_cells(&self) -> Vec<Cell> {
-        let dex = match &self.dex {
-            Some(dex) => Cell::new(dex),
-            None => Cell::bad("MISSING"),
+        let source = match &self.source {
+            Source::Dex(name) => Cell::new(name),
+            Source::Framework => Cell::new("framework"),
+            Source::Missing => Cell::bad("MISSING"),
         };
-        vec![dex, Cell::new(self.role.name()), Cell::new(&self.class)]
+        vec![source, Cell::new(self.role.name()), Cell::new(&self.class)]
     }
 
     fn cells(&self) -> Vec<Cell> {
@@ -315,7 +368,7 @@ fn row<'a>(
     Ok(Some(Row {
         role,
         class,
-        dex: None,
+        source: Source::Missing,
         alias: None,
         disabled: false,
         ignored_names,
@@ -369,7 +422,7 @@ fn activity_role(component: &Component<'_, '_>) -> Result<Role> {
     Ok(role)
 }
 
-/// Fills in the dex that defines each class. When several define it, Android
+/// Fills in the source of each class. When several dex files define it, Android
 /// uses the first.
 fn locate(apk: &Apk<'_>, entry: &mut Entry) {
     let mut wanted: HashMap<String, Option<String>> = entry
@@ -391,7 +444,11 @@ fn locate(apk: &Apk<'_>, entry: &mut Entry) {
         entry.problems.push("no classes.dex".into());
     }
     for row in &mut entry.components {
-        row.dex = wanted.get(&descriptor(&row.class)).cloned().flatten();
+        row.source = match wanted.get(&descriptor(&row.class)).cloned().flatten() {
+            Some(name) => Source::Dex(name),
+            None if FRAMEWORK.contains(&row.class.as_str()) => Source::Framework,
+            None => Source::Missing,
+        };
     }
 }
 

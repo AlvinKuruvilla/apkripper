@@ -55,7 +55,7 @@ apkripper sample.apk | grep ^payload # one tab-separated line per finding
 |---|---|
 | first line | package name, label, version and SDK levels |
 | `signer` | signing certificates, signature formats, and whether the file changed after signing |
-| `entry` | the components Android can start, each with the dex that defines it, or `MISSING` |
+| `entry` | the components Android can start, each with the dex that defines it, `framework` for Android's own classes, or `MISSING` |
 | `payload` | files that hold code outside the usual places, or that could be hiding it |
 | `tamper` | what is wrong in each damaged file |
 
