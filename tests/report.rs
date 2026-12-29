@@ -318,10 +318,13 @@ tamper   2 dex files          also used as a folder
 fn signers_are_listed_from_the_newest_scheme() {
     let report = report(&fixture("v31-tgt-33-no-v3-attr.apk"));
     let rows = "
-signer   681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d  v3.1
-         CN=rsa-2048_2
-         fb5dbd3c669af9fc236c6991e6387b7f11ff0590997f22d0f5c74ff40e04fca8  v3 v2 v1
-         CN=rsa-2048
+signer   sha256   681b0e56a796350c08647352a4db800cc44b2adc8f4c72fa350bd05d4d50264d
+         owner    CN=rsa-2048_2
+         formats  v3.1
+
+         sha256   fb5dbd3c669af9fc236c6991e6387b7f11ff0590997f22d0f5c74ff40e04fca8
+         owner    CN=rsa-2048
+         formats  v1, v2, v3
 ";
     assert!(report.contains(rows), "{report}");
 }
@@ -334,7 +337,10 @@ fn bytes_after_the_end_do_not_hide_the_signer() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trailing.apk");
     std::fs::write(&path, data).unwrap();
     let report = report(&path);
-    assert!(report.contains("\nsigner   681b0e56a796350c"), "{report}");
+    assert!(
+        report.contains("\nsigner   sha256   681b0e56a796350c"),
+        "{report}"
+    );
     assert!(report.contains("extra bytes after the end"), "{report}");
 }
 
@@ -360,7 +366,13 @@ fn v1_signer_is_found_despite_name_encoding_and_file_name_case() {
     copy.finish().unwrap();
     for path in [original, renamed] {
         let report = report(&path);
-        assert!(report.contains("\nsigner   c5d4535a7e1c8111"), "{report}");
-        assert!(report.contains("  v1\n         CN=rsa-1024\n"), "{report}");
+        assert!(
+            report.contains("\nsigner   sha256   c5d4535a7e1c8111"),
+            "{report}"
+        );
+        assert!(
+            report.contains("  owner    CN=rsa-1024\n         formats  v1\n"),
+            "{report}"
+        );
     }
 }

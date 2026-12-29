@@ -103,14 +103,18 @@ fn write_signer(out: &mut String, signer: &signer::Signer) -> fmt::Result {
         writeln!(out, "signer   none")?;
     }
     for (i, certificate) in signer.certificates.iter().enumerate() {
+        if i > 0 {
+            writeln!(out)?;
+        }
         let title = if i == 0 { "signer" } else { "" };
-        let schemes = certificate.schemes.join(" ");
-        write!(out, "{title:7}  {}  {schemes}", certificate.sha256)?;
+        write!(out, "{title:7}  sha256   {}", certificate.sha256)?;
         if let Some(key) = certificate.public_key {
             write!(out, "  public Android key ({key})")?;
         }
-        let subject = certificate.subject.as_deref().unwrap_or("?");
-        writeln!(out, "\n         {}", Safe(subject))?;
+        let owner = certificate.subject.as_deref().unwrap_or("?");
+        let formats: Vec<_> = certificate.schemes.iter().rev().copied().collect();
+        writeln!(out, "\n         owner    {}", Safe(owner))?;
+        writeln!(out, "         formats  {}", formats.join(", "))?;
     }
     for problem in &signer.problems {
         writeln!(out, "  problem  {}", Safe(problem))?;
