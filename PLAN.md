@@ -64,6 +64,7 @@ A separate `lab` command on a disposable Android box. `apkripper` itself never r
 - Unknown until the trial: how many samples detect the emulator, and how many payloads contain ARM code.
 
 ## Later
+- Damage inside a dex, in `tamper`
 - `--fix out.apk`: repair zip, manifest and resource table, then decode the result again. MalFixer and `apk-info repack` already cover most files. Test apktool 3.0.3 on the 8 with made-up type names first.
 - Run the sample's own string and payload decoders in a small Dalvik interpreter. Dropped if the runtime trial dumps the payloads.
 - `native`: JNI methods matched to `.so` exports
