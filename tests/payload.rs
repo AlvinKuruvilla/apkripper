@@ -112,6 +112,32 @@ fn godot_texture_does_not_look_encrypted() {
 }
 
 #[test]
+fn only_media_with_a_valid_second_part_is_left_out() {
+    let apk = with_added("media.apk", &[]);
+    let noise = noise(150_000);
+    // An `ftyp` box of 16 bytes, and the header of a box that holds the noise.
+    let ftyp = b"\0\0\0\x10ftypisom\0\0\0\0";
+    let mdat = [&150_008_u32.to_be_bytes()[..], b"mdat"].concat();
+    // An Ogg page with one segment of 3 bytes.
+    let page = [&b"OggS"[..], &[0; 22], &[1, 3], b"abc"].concat();
+    add(
+        &apk,
+        &[
+            ("assets/real.mp4", &[ftyp, &mdat[..], &noise].concat()),
+            ("assets/fake.ttf", &[&ftyp[..], &noise].concat()),
+            ("assets/real.ogg", &[&page[..], &page, &noise].concat()),
+            ("assets/fake.ogg", &[&page[..], &noise].concat()),
+        ],
+    );
+    let report = report(&apk);
+    let expected = [
+        "looks encrypted\t150031\tassets/fake.ogg\tno RC4 key found",
+        "looks encrypted\t150016\tassets/fake.ttf\tno RC4 key found",
+    ];
+    assert_eq!(payload(&report), expected, "{report}");
+}
+
+#[test]
 fn data_after_the_end_of_an_app_dex_is_listed() {
     let apk = with_changed("dex-tail.apk", "classes.dex", |dex| {
         [dex, noise(150_000)].concat()
