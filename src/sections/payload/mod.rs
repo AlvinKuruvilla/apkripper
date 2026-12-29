@@ -25,6 +25,8 @@
 //! them. This costs time. Reading stops once [`MAX_UNPACKED`] is exceeded. The
 //! report then gives the number of files left unread.
 
+mod decrypt;
+
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -36,9 +38,9 @@ use apkscope::{
 };
 
 use crate::{
-    apk, decrypt,
-    entry::{self, Entry},
+    apk,
     output::{Body, Cell, Section},
+    sections::entry::{self, Entry},
 };
 
 /// The size in bytes from which these are listed: a file that looks encrypted,

@@ -1,17 +1,11 @@
 //! A command-line triage tool for Android malware.
 //!
-//! Each section of the report has its own module, such as `pkg` or `entry`.
+//! Each section of the report has its own module in `sections`.
 //! This file opens the APK, runs them and prints the text that `output` formats.
 
 mod apk;
-mod decrypt;
-mod entry;
 mod output;
-mod payload;
-mod pkg;
-mod safe;
-mod signer;
-mod tamper;
+mod sections;
 
 use std::{
     io::{self, IsTerminal as _, Write as _},
@@ -25,6 +19,7 @@ use clap::Parser;
 use crate::{
     apk::Resources,
     output::{Body, Section},
+    sections::{entry, payload, pkg, signer, tamper},
 };
 
 /// Print facts and locations from a hostile APK.

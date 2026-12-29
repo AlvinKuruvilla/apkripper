@@ -16,12 +16,14 @@
 //! A [`Cell`] can hold any text from the APK. Both forms escape it here, so a
 //! tab or a terminal code in a file name cannot add a column or change color.
 
+mod safe;
+
 use std::fmt::Write as _;
 
 use anstyle::{AnsiColor, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::safe::{Safe, is_escaped};
+use safe::{Safe, is_escaped};
 
 const HEADING: Style = Style::new().bold();
 const LABEL: Style = Style::new().dimmed();
