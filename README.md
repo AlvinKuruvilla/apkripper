@@ -20,12 +20,24 @@ The APK in this screenshot is a harmless one, packed for the example.
 
 ## Installing
 
+On x86-64 Linux, download the latest [release](https://github.com/AlvinKuruvilla/apkripper/releases).
+The binary is static, so it runs on any distribution:
+
+```sh
+base=https://github.com/AlvinKuruvilla/apkripper/releases/latest/download
+file=apkripper-x86_64-unknown-linux-musl.tar.gz
+curl -fLO "$base/$file" -fLO "$base/$file.sha256"
+sha256sum -c "$file.sha256" && tar xzf "$file"
+```
+
+Elsewhere, build it with Rust 1.89 or later:
+
 ```sh
 cargo install --locked --git https://github.com/AlvinKuruvilla/apkripper
 ```
 
-You need Rust 1.89 or later. You do not need the Android SDK or a device:
-apkripper reads the APK without running it.
+You do not need the Android SDK or a device: apkripper reads the APK without
+running it.
 
 ## Usage
 
@@ -78,7 +90,7 @@ Saved files are not executable. Files that already exist are never changed.
 - [x] Find files that hold or could be hiding code
 - [x] Decrypt RC4 payloads with keys from the app's strings
 - [x] Report damage in the zip, manifest and resource table
-- [ ] Prebuilt Linux binaries
+- [x] Prebuilt Linux binaries
 - [ ] Show the code that loads each payload
 - [ ] JSON output
 - [ ] Decrypt XOR and AES payloads
@@ -94,6 +106,19 @@ Saved files are not executable. Files that already exist are never changed.
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test
 ```
+
+To release, set the version in `Cargo.toml` and run `cargo check` to update
+`Cargo.lock`. Commit both files and push the commit. Then push a tag whose
+message is the release notes:
+
+```sh
+git tag -a v0.2.0 && git push origin v0.2.0
+```
+
+The release workflow tests and builds the tagged commit, then publishes the
+GitHub release. Before 1.0, a change to the piped output or the options raises
+the second number, because scripts depend on both. Any other change raises the
+third.
 
 Do not add malware to this repository. The APKs in `tests/fixtures` are harmless
 files from [apk-info](https://github.com/delvinru/apk-info).

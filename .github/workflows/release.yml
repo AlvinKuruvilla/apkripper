@@ -1,0 +1,62 @@
+name: Release
+
+# A pushed version tag publishes a GitHub release. The tag's message becomes the
+# release notes. A manual run on a branch does everything except publish.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-unknown-linux-musl
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The build runs code from dependencies. Without this, that code could
+          # read a token that can change the repository.
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - run: rustup default stable
+      # The tests build and run the same static binary that is published.
+      - run: cargo test --locked --release --target "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: Package
+        run: |
+          name="apkripper-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/apkripper" LICENSE README.md "$name"
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"
+          file "$name/apkripper" | tee /dev/stderr | grep -q static
+          "$name/apkripper" tests/fixtures/clean.apk
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        run: |
+          version="v$("apkripper-$TARGET/apkripper" --version | cut -d' ' -f2)"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME but Cargo.toml says $version"
+            exit 1
+          fi
+          # Checkout can leave a tag without its message.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" != tag ]; then
+            echo "::error::$GITHUB_REF_NAME has no message; create it with git tag -a"
+            exit 1
+          fi
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag \
+            --title "$GITHUB_REF_NAME" \
+            "apkripper-$TARGET.tar.gz" "apkripper-$TARGET.tar.gz.sha256"
