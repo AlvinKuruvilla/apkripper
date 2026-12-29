@@ -19,7 +19,7 @@ use clap::Parser;
 use crate::{
     apk::Resources,
     output::{Body, Section},
-    sections::{entry, payload, pkg, signer, tamper},
+    sections::{entry, loader, payload, pkg, signer, tamper},
 };
 
 /// Print facts and locations from a hostile APK.
@@ -30,8 +30,8 @@ struct Args {
     /// Use the screen layout even when the output is not a terminal
     #[arg(short, long)]
     pretty: bool,
-    /// List every component and ELF file in the screen layout. The piped layout
-    /// always does
+    /// List every component, ELF file and loader method in the screen layout. The
+    /// piped layout always does
     #[arg(short, long)]
     all: bool,
     /// Save decrypted payloads, hidden dex files, and hidden zip and APK files
@@ -114,26 +114,28 @@ fn report(data: &[u8], all: bool, directory: Option<&Path>) -> Result<(Vec<Secti
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let dex_files = apk::dex_files(&apk);
-    let mut payload;
-    match parsed {
+    let entry = match parsed {
         Ok(parsed) => {
             sections.push(pkg::read(&parsed, &resources).section());
             sections.push(signer);
             let entry = entry::read(&apk, &dex_files, &parsed, &resources);
             sections.push(entry.section(all));
-            payload = payload::read(&apk, &dex_files, Some(&entry));
+            Some(entry)
         }
         Err(e) => {
             sections.push(problem(&e));
             sections.push(signer);
-            payload = payload::read(&apk, &dex_files, None);
+            None
         }
-    }
+    };
+    let mut payload = payload::read(&apk, &dex_files, entry.as_ref());
+    let loader = loader::read(&dex_files, entry.as_ref(), &payload);
 
     if let Some(directory) = directory {
         payload.extract(&apk, directory);
     }
     sections.push(payload.section(all));
+    sections.push(loader.section(all));
 
     let table = table_bytes.as_ref().ok().and_then(Option::as_deref);
     let manifest = manifest.as_deref().ok();

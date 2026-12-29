@@ -43,7 +43,7 @@ running it.
 
 ```sh
 apkripper sample.apk                 # print the report
-apkripper --all sample.apk           # list every component and ELF file
+apkripper --all sample.apk           # list every component, ELF file and loader method
 apkripper --extract sample.apk       # save payloads to sample.extracted/
 apkripper -e -d payloads sample.apk  # save them to payloads/
 apkripper sample.apk | grep ^payload # one tab-separated line per finding
@@ -57,6 +57,7 @@ apkripper sample.apk | grep ^payload # one tab-separated line per finding
 | `signer` | signing certificates, signature formats, and whether the file changed after signing |
 | `entry` | the components Android can start, each with the dex that defines it, `framework` for Android's own classes, or `MISSING` |
 | `payload` | files that hold code outside the usual places, or that could be hiding it |
+| `loader` | the classes that load a dex, open a `PackageInstaller` session or name a file from `payload`, and in a packed app what the unpacker's code does |
 | `tamper` | what is wrong in each damaged file |
 
 A packed app names classes in its manifest that its dex files do not define,
@@ -71,6 +72,9 @@ An app that is not packed looks like this:
   type apkripper does not know looks the same.
 - `unchanged` means that the file matches the hash in its v2 or v3 signature.
   apkripper does not verify the signature itself.
+
+- `loader` does not follow code that is reached only through reflection or native
+  code. It also does not find a file name that the app decrypts at run time.
 
 ## Saving payloads
 
@@ -91,7 +95,7 @@ Saved files are not executable. Files that already exist are never changed.
 - [x] Decrypt RC4 payloads with keys from the app's strings
 - [x] Report damage in the zip, manifest and resource table
 - [x] Prebuilt Linux binaries
-- [ ] Show the code that loads each payload
+- [x] Show the code that loads each payload
 - [ ] JSON output
 - [ ] Decrypt XOR and AES payloads
 - [ ] Report damage inside dex files

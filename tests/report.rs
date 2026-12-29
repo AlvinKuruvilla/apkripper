@@ -27,6 +27,8 @@ entry    1 component
 
 payload  none
 
+loader   none
+
 tamper   none
 "
     );
@@ -41,6 +43,7 @@ pkg\tandroid.appsecurity.cts.tinyapp\t\"Tiny App for CTS\"\t1.0 (10)\tsdk min 23
 signer\tnone
 entry\tclasses.dex\tlauncher\tandroid.appsecurity.cts.tinyapp.MainActivity
 payload\tnone
+loader\tnone
 tamper\tnone
 "
     );

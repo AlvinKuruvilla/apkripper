@@ -103,6 +103,11 @@ impl DexFile<'_> {
         self.entry.record_offset()
     }
 
+    /// Returns the content if [`dex_files`] kept it.
+    pub fn kept(&self) -> Option<&[u8]> {
+        self.kept.as_deref()
+    }
+
     /// Returns the content. A file that was not kept is unpacked again, which
     /// also returns the error of an unreadable one.
     pub fn read(&self, apk: &Apk<'_>) -> Result<Cow<'_, [u8]>> {

@@ -87,6 +87,16 @@ impl Role {
 }
 
 impl Entry {
+    /// Whether at least half of the classes are missing, which makes the present
+    /// ones the likely unpacker. Half is the lowest share in the 55 packed APKs
+    /// that PLAN.md describes. A higher threshold would leave the unpacker of the
+    /// APKs at that share unmarked. A lower one would mark ordinary classes in
+    /// APKs that are not packed.
+    pub fn mostly_missing(&self) -> bool {
+        let missing = self.components.iter().filter(|row| row.is_missing());
+        missing.count() * 2 >= self.components.len()
+    }
+
     /// Formats the components for the report.
     ///
     /// Setting `all` gives each component its own row. Otherwise:
@@ -103,13 +113,8 @@ impl Entry {
             (0, total) => format!("{total} components"),
             (_, total) => format!("{missing} of {total} missing"),
         };
-        // With half or more missing, the present ones go first because they are
-        // the likely unpacker. Half is the lowest share measured in the 55
-        // packed APKs that PLAN.md describes. A higher threshold would leave the
-        // unpacker below the missing rows in the APKs at that share. A lower one
-        // would also reorder the rows of APKs with a smaller share missing than
-        // any of the 55.
-        if missing * 2 >= rows.len() {
+        // The likely unpacker goes first.
+        if self.mostly_missing() {
             rows.sort_by_key(|row| row.is_missing());
         }
         let total = rows.len();
