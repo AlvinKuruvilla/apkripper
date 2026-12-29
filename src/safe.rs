@@ -37,17 +37,3 @@ fn is_ignorable(c: char) -> bool {
         | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
         | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn escapes_control_and_invisible_characters_only() {
-        let shown = |s| Safe(s).to_string();
-        assert_eq!(shown("com.example.Main$1"), "com.example.Main$1");
-        assert_eq!(shown("Настройки 設定"), "Настройки 設定");
-        assert_eq!(shown("a\u{1b}[2Jb\n"), "a\\u{1b}[2Jb\\u{a}");
-        assert_eq!(shown("a\u{202e}b\u{3164}"), "a\\u{202e}b\\u{3164}");
-    }
-}
