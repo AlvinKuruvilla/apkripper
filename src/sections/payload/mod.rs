@@ -18,8 +18,8 @@
 //! # Trade-offs
 //!
 //! An encrypted file is listed because of how it looks, which proves nothing.
-//! Compressed data of a type missing from [`KNOWN`] looks the same. A payload
-//! that starts with the first bytes of a type in `KNOWN` is not listed.
+//! Compressed data of a format that [`formats`] does not know looks the same. A
+//! payload that starts with the first bytes of a known format is not listed.
 //!
 //! The names and sizes in a zip can be false, so no file is skipped because of
 //! them. This costs time. Reading stops once [`MAX_UNPACKED`] is exceeded. The
@@ -27,6 +27,7 @@
 
 mod decrypt;
 mod extract;
+mod formats;
 
 use std::{
     cmp::Reverse,
@@ -62,31 +63,6 @@ const MIN_ENTROPY: f64 = 7.9;
 /// of real apps. Without it, a small APK whose files all unpack to the limit
 /// for a single file could keep the tool busy for hours.
 const MAX_UNPACKED: usize = 4 << 30;
-
-/// First bytes of file types that can look encrypted because they are
-/// compressed.
-const KNOWN: [&[u8]; 19] = [
-    b"\x89PNG",
-    b"\xff\xd8\xff",
-    b"GIF8",
-    b"RIFF",
-    b"OggS",
-    b"ID3",
-    b"\xff\xfb",
-    b"\xff\xf3",
-    b"fLaC",
-    b"\x1a\x45\xdf\xa3",
-    b"wOF",
-    b"%PDF",
-    b"\x1f\x8b",
-    b"BZh",
-    b"\xfd7zXZ",
-    b"\x28\xb5\x2f\xfd",
-    b"7z\xbc\xaf",
-    b"pro\0",
-    // A 2D texture of the Godot 4 game engine.
-    b"GST2",
-];
 
 pub struct Payload {
     pub files: Vec<File>,
@@ -322,10 +298,7 @@ fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Conte
     if data.starts_with(b"PK\x03\x04") {
         return classify_zip(data, missing, unpacked);
     }
-    // MP4 and similar files have their type at offset 4.
-    let known =
-        KNOWN.iter().any(|magic| data.starts_with(magic)) || data.get(4..8) == Some(b"ftyp");
-    (!known && data.len() >= MIN_HIDDEN && entropy(data) >= MIN_ENTROPY)
+    (!formats::is_known(data) && data.len() >= MIN_HIDDEN && entropy(data) >= MIN_ENTROPY)
         .then(|| Content::new(Kind::Encrypted))
 }
 
