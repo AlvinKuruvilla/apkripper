@@ -6,7 +6,10 @@
 //! app, the manifest classes that a dex still defines usually belong to the
 //! unpacker.
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use anyhow::{Context, Result};
 use apkscope::{
@@ -72,13 +75,21 @@ impl Role {
 }
 
 impl Entry {
-    pub fn section(&self) -> Section {
+    /// Formats the components for the report.
+    ///
+    /// Setting `all` gives each component its own row. Otherwise:
+    ///
+    /// - Two or more aliases of one activity in the same role share a row.
+    /// - If no class is missing, rows from `Role::Activity` onward are dropped,
+    ///   leaving the startup components.
+    /// - A row with a duplicate attribute is never dropped or shared.
+    pub fn section(&self, all: bool) -> Section {
         let mut rows: Vec<_> = self.components.iter().collect();
         let missing = rows.iter().filter(|row| row.dex.is_none()).count();
         let summary = match (missing, rows.len()) {
             (0, 1) => "1 component".into(),
-            (0, all) => format!("{all} components"),
-            (_, all) => format!("{missing} of {all} missing"),
+            (0, total) => format!("{total} components"),
+            (_, total) => format!("{missing} of {total} missing"),
         };
         // With half or more missing, the present ones go first because they are
         // the likely unpacker. Half is the lowest share measured in the 55
@@ -89,7 +100,21 @@ impl Entry {
         if missing * 2 >= rows.len() {
             rows.sort_by_key(|row| row.dex.is_none());
         }
-        let mut cells: Vec<_> = rows.into_iter().map(Row::cells).collect();
+        let total = rows.len();
+        if !all && missing == 0 {
+            // A duplicate attribute can be there to mislead other tools, so its
+            // row stays.
+            rows.retain(|row| row.role < Role::Activity || !row.ignored_names.is_empty());
+        }
+        let hidden = total - rows.len();
+        let mut cells = if all {
+            rows.into_iter().map(Row::cells).collect()
+        } else {
+            with_shared_alias_rows(&rows)
+        };
+        if hidden > 0 {
+            cells.push(vec![Cell::new(format!("{hidden} more with --all"))]);
+        }
         if !self.components.iter().any(|row| row.role == Role::Launcher) {
             cells.insert(0, vec![Cell::new("no launcher activity found")]);
         }
@@ -105,16 +130,60 @@ impl Entry {
     }
 }
 
+/// Returns the cells of `rows`, with one row for an activity that has two or
+/// more aliases in the same role.
+fn with_shared_alias_rows(rows: &[&Row]) -> Vec<Vec<Cell>> {
+    let mut groups: BTreeMap<(Role, &str), Vec<&Row>> = BTreeMap::new();
+    for row in rows {
+        // A row with a duplicate attribute is not shared, so that it can show
+        // the names.
+        if row.ignored_names.is_empty() {
+            let group = groups.entry((row.role, &row.class)).or_default();
+            group.push(row);
+        }
+    }
+    groups.retain(|_, group| group.iter().filter(|row| row.alias.is_some()).count() > 1);
+
+    let mut cells = Vec::new();
+    let mut done = BTreeSet::new();
+    for row in rows {
+        let key = (row.role, row.class.as_str());
+        let group = groups.get(&key).filter(|_| row.ignored_names.is_empty());
+        let Some(group) = group else {
+            cells.push(row.cells());
+            continue;
+        };
+        if !done.insert(key) {
+            continue;
+        }
+        let (aliases, activity): (Vec<&Row>, Vec<&Row>) =
+            group.iter().partition(|row| row.alias.is_some());
+        let mut shared = row.class_cells();
+        if activity.iter().any(|row| row.disabled) {
+            shared.push(Cell::new("disabled"));
+        }
+        let disabled = aliases.iter().filter(|row| row.disabled).count();
+        let mut text = format!("{} aliases", aliases.len());
+        if disabled > 0 {
+            text = format!("{text} ({disabled} disabled)");
+        }
+        shared.push(Cell::new(text));
+        cells.push(shared);
+    }
+    cells
+}
+
 impl Row {
+    fn class_cells(&self) -> Vec<Cell> {
+        let dex = match &self.dex {
+            Some(dex) => Cell::new(dex),
+            None => Cell::bad("MISSING"),
+        };
+        vec![dex, Cell::new(self.role.name()), Cell::new(&self.class)]
+    }
+
     fn cells(&self) -> Vec<Cell> {
-        let mut cells = vec![
-            match &self.dex {
-                Some(dex) => Cell::new(dex),
-                None => Cell::bad("MISSING"),
-            },
-            Cell::new(self.role.name()),
-            Cell::new(&self.class),
-        ];
+        let mut cells = self.class_cells();
         if let Some(alias) = &self.alias {
             cells.push(Cell::new(format!("alias {alias}")));
         }

@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{fixture, report, with_changed};
+use std::path::PathBuf;
+
+use common::{fixture, report, screen, with_changed};
 
 #[test]
 fn class_that_no_dex_defines_is_missing() {
@@ -40,23 +42,46 @@ fn truncated_manifest_keeps_the_part_before_the_cut() {
     );
 }
 
-#[test]
-fn main_activity_without_an_icon_is_info() {
-    let utf16 = |s: &str| {
-        s.encode_utf16()
+/// Copies `clean.apk` to `copy_name` with another intent category in place of
+/// `LAUNCHER`, which `category` must not exceed in length.
+fn with_category(copy_name: &str, category: &str) -> PathBuf {
+    // The string pool stores a UTF-16 length, the text and a zero.
+    let pooled = |s: &str| {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        let length = u16::try_from(units.len()).unwrap();
+        let all = [&[length], units.as_slice(), &[0]].concat();
+        all.into_iter()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>()
     };
-    let apk = with_changed("info.apk", "AndroidManifest.xml", |mut xml| {
-        // The string pool stores a UTF-16 length, the text and a zero. The new
-        // text is shorter, so it fits in place and no offset changes.
-        let old = utf16("\u{20}android.intent.category.LAUNCHER\0");
-        let new = utf16("\u{1c}android.intent.category.INFO\0");
+    let old = pooled("android.intent.category.LAUNCHER");
+    let new = pooled(&format!("android.intent.category.{category}"));
+    with_changed(copy_name, "AndroidManifest.xml", |mut xml| {
+        // The new text fits in place, so no offset changes.
         let at = xml.windows(old.len()).position(|w| w == old).unwrap();
         xml[at..at + new.len()].copy_from_slice(&new);
         xml
-    });
-    let report = report(&apk);
+    })
+}
+
+#[test]
+fn main_activity_without_an_icon_is_info() {
+    let report = report(&with_category("info.apk", "INFO"));
     let rows = "entry\tno launcher activity found\nentry\tclasses.dex\tinfo\tandroid.appsecurity.cts.tinyapp.MainActivity\n";
     assert!(report.contains(rows), "{report}");
+}
+
+#[test]
+fn screen_counts_what_does_not_run_at_startup() {
+    let apk = with_category("activity.apk", "HOME");
+    let screen = screen(&apk);
+    let rows = "
+entry    1 component
+  no launcher activity found
+  1 more with --all
+";
+    assert!(screen.contains(rows), "{screen}");
+    let row = "entry\tclasses.dex\tactivity\tandroid.appsecurity.cts.tinyapp.MainActivity\n";
+    let report = report(&apk);
+    assert!(report.contains(row), "{report}");
 }

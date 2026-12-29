@@ -33,13 +33,17 @@ struct Args {
     /// Use the screen layout even when the output is not a terminal
     #[arg(short, long)]
     pretty: bool,
+    /// List every component in the screen layout. The piped layout always does
+    #[arg(short, long)]
+    all: bool,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let data = std::fs::read(&args.apk).with_context(|| format!("read {}", args.apk.display()))?;
-    let sections = report(&data)?;
-    let report = if args.pretty || io::stdout().is_terminal() {
+    let screen = args.pretty || io::stdout().is_terminal();
+    let sections = report(&data, args.all || !screen)?;
+    let report = if screen {
         output::screen(&sections)
     } else {
         output::plain(&sections)
@@ -52,7 +56,7 @@ fn main() -> Result<()> {
     }
 }
 
-fn report(data: &[u8]) -> Result<Vec<Section>> {
+fn report(data: &[u8], all: bool) -> Result<Vec<Section>> {
     let limits = apk::limits();
     let apk = Apk::parse(data, &limits).context("open the APK")?;
     let mut sections = Vec::new();
@@ -93,7 +97,7 @@ fn report(data: &[u8]) -> Result<Vec<Section>> {
         Ok(parsed) => {
             sections.push(pkg::read(&parsed, &resources).section());
             sections.push(signer);
-            sections.push(entry::read(&apk, &parsed, &resources).section());
+            sections.push(entry::read(&apk, &parsed, &resources).section(all));
         }
         Err(e) => {
             sections.push(problem(&e));
