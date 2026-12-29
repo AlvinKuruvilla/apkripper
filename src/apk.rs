@@ -4,6 +4,8 @@
 //! the same rules as Android's own zip code. [`limits`] caps how much a sample
 //! can make the tool unpack and parse.
 
+use std::borrow::Cow;
+
 use anyhow::{Context, Result};
 use apkscope::{
     Apk, Arsc, Limits, Platform,
@@ -52,6 +54,63 @@ pub fn read(apk: &Apk<'_>, entry: &Entry<'_>, reader: AndroidReader) -> Result<V
         .read(entry, &mut scratch, &limits())
         .with_context(|| format!("read {}", entry.name_str()))?;
     Ok(read.data.to_vec())
+}
+
+/// How many bytes of dex files [`dex_files`] keeps in memory. The value is
+/// arbitrary, far above the 60 MB of the largest of 100 random F-Droid apps. A
+/// lower one makes a large app slower to read. A higher one lets a small APK, with
+/// many dex files that each unpack to the limit, use up the memory of the
+/// analysis box.
+const MAX_KEPT: usize = 256 << 20;
+
+/// One of the app's own dex files.
+pub struct DexFile<'a> {
+    entry: Entry<'a>,
+    /// The content, or `None` if it was unreadable or over [`MAX_KEPT`].
+    kept: Option<Vec<u8>>,
+}
+
+/// Unpacks the app's own dex files, in the order Android searches them. Several
+/// sections need them, and unpacking is most of the work on many apps.
+pub fn dex_files<'a>(apk: &Apk<'a>) -> Vec<DexFile<'a>> {
+    let mut room = MAX_KEPT;
+    let mut files = Vec::new();
+    for entry in apk.dex_entries() {
+        let mut kept = None;
+        if room > 0 {
+            kept = read(apk, &entry, AndroidReader::Extraction).ok();
+        }
+        if let Some(data) = &kept {
+            match room.checked_sub(data.len()) {
+                Some(left) => room = left,
+                // Later files are not tried either, because each try unpacks a
+                // file.
+                None => (room, kept) = (0, None),
+            }
+        }
+        files.push(DexFile { entry, kept });
+    }
+    files
+}
+
+impl DexFile<'_> {
+    pub fn name(&self) -> String {
+        self.entry.name_str().into_owned()
+    }
+
+    /// The position of the file's record in the zip, which identifies it.
+    pub fn record_offset(&self) -> usize {
+        self.entry.record_offset()
+    }
+
+    /// Returns the content. A file that was not kept is unpacked again, which
+    /// also returns the error of an unreadable one.
+    pub fn read(&self, apk: &Apk<'_>) -> Result<Cow<'_, [u8]>> {
+        match &self.kept {
+            Some(data) => Ok(Cow::Borrowed(data)),
+            None => read(apk, &self.entry, AndroidReader::Extraction).map(Cow::Owned),
+        }
+    }
 }
 
 /// The resource table, used to follow a manifest value such as `@string/name`.

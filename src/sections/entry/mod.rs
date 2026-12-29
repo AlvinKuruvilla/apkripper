@@ -18,11 +18,10 @@ use anyhow::{Context, Result};
 use apkscope::{
     Apk, Dex, Manifest,
     manifest::{Component, ComponentKind, Item, Read, attr, lite_text},
-    zip::AndroidReader,
 };
 
 use crate::{
-    apk::{self, Resources},
+    apk::{self, DexFile, Resources},
     output::{Body, Cell, Section},
 };
 use framework::FRAMEWORK;
@@ -215,7 +214,12 @@ impl Row {
     }
 }
 
-pub fn read<'a>(apk: &Apk<'a>, manifest: &Manifest<'_, 'a>, resources: &Resources<'a>) -> Entry {
+pub fn read<'a>(
+    apk: &Apk<'a>,
+    dex_files: &[DexFile<'a>],
+    manifest: &Manifest<'_, 'a>,
+    resources: &Resources<'a>,
+) -> Entry {
     let mut entry = Entry {
         components: Vec::new(),
         problems: Vec::new(),
@@ -262,7 +266,7 @@ pub fn read<'a>(apk: &Apk<'a>, manifest: &Manifest<'_, 'a>, resources: &Resource
     rows.sort_by_key(|(init_order, row)| (row.role, Reverse(*init_order)));
     entry.components = rows.into_iter().map(|(_, row)| row).collect();
 
-    locate(apk, &mut entry);
+    locate(apk, dex_files, &mut entry);
     entry
 }
 
@@ -389,23 +393,22 @@ fn activity_role(component: &Component<'_, '_>) -> Result<Role> {
 
 /// Fills in the source of each class. When several dex files define it, Android
 /// uses the first.
-fn locate(apk: &Apk<'_>, entry: &mut Entry) {
+fn locate(apk: &Apk<'_>, dex_files: &[DexFile<'_>], entry: &mut Entry) {
     let mut wanted: HashMap<String, Option<String>> = entry
         .components
         .iter()
         .map(|row| (descriptor(&row.class), None))
         .collect();
-    let mut found_dex = false;
-    for dex_entry in apk.dex_entries() {
-        found_dex = true;
-        let name = dex_entry.name_str().into_owned();
-        let result = apk::read(apk, &dex_entry, AndroidReader::Extraction)
+    for file in dex_files {
+        let name = file.name();
+        let result = file
+            .read(apk)
             .and_then(|data| search(&data, &name, &mut wanted));
         if let Err(e) = result {
             entry.problems.push(format!("{name}: {e:#}"));
         }
     }
-    if !found_dex {
+    if dex_files.is_empty() {
         entry.problems.push("no classes.dex".into());
     }
     for row in &mut entry.components {

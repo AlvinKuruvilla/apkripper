@@ -30,6 +30,7 @@ mod extract;
 mod formats;
 
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{HashMap, HashSet},
     path::Path,
@@ -41,7 +42,7 @@ use apkscope::{
 };
 
 use crate::{
-    apk,
+    apk::{self, DexFile},
     output::{Body, Cell, Section},
     sections::entry::{self, Entry},
 };
@@ -124,7 +125,7 @@ type Wanted = HashMap<String, Option<String>>;
 
 /// Checks the files in `apk`. `entry` is `None` if the manifest is unreadable,
 /// so no file can then be matched to the missing classes.
-pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
+pub fn read(apk: &Apk<'_>, dex_files: &[DexFile<'_>], entry: Option<&Entry>) -> Payload {
     let components = entry.map_or(&[][..], |entry| &entry.components);
     let missing: Wanted = components
         .iter()
@@ -132,7 +133,10 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
         .map(|row| (entry::descriptor(&row.class), None))
         .collect();
     let zip = apk.zip();
-    let app_dex: HashSet<usize> = apk.dex_entries().map(|e| e.record_offset()).collect();
+    let app_dex: HashMap<usize, &DexFile<'_>> = dex_files
+        .iter()
+        .map(|file| (file.record_offset(), file))
+        .collect();
     let libraries = apk.native_libraries().map(|lib| lib.entry.record_offset());
     let libraries: HashSet<usize> = libraries.collect();
 
@@ -153,7 +157,12 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
             problems.push(format!("over {limit} unpacked; {left} files unread"));
             break;
         }
-        let data = match apk::read(apk, &entry, AndroidReader::Extraction) {
+        let at = entry.record_offset();
+        let read = match app_dex.get(&at) {
+            Some(file) => file.read(apk),
+            None => apk::read(apk, &entry, AndroidReader::Extraction).map(Cow::Owned),
+        };
+        let data = match read {
             Ok(data) => data,
             Err(e) => {
                 unreadable += 1;
@@ -163,8 +172,7 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
         };
         unpacked = unpacked.saturating_add(data.len());
 
-        let at = entry.record_offset();
-        let found = if app_dex.contains(&at) && is_dex(&data) {
+        let found = if app_dex.contains_key(&at) && is_dex(&data) {
             after_dex(&data)
         } else if libraries.contains(&at) && data.starts_with(b"\x7fELF") {
             None
@@ -200,7 +208,14 @@ pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
             count => format!("{count} files unreadable, first: {error}"),
         });
     }
-    decrypt_files(apk, &mut files, encrypted, &missing, &mut unpacked);
+    decrypt_files(
+        apk,
+        dex_files,
+        &mut files,
+        encrypted,
+        &missing,
+        &mut unpacked,
+    );
     files.sort_by_key(|file| Reverse((file.content.defines, file.size)));
     Payload {
         files,
@@ -225,6 +240,7 @@ struct Encrypted<'a> {
 /// one gets a note that says so.
 fn decrypt_files(
     apk: &Apk<'_>,
+    dex_files: &[DexFile<'_>],
     files: &mut [File],
     mut encrypted: Vec<Encrypted<'_>>,
     missing: &Wanted,
@@ -233,7 +249,7 @@ fn decrypt_files(
     if encrypted.is_empty() {
         return;
     }
-    for key in decrypt::keys(apk) {
+    for key in decrypt::keys(apk, dex_files) {
         // RC4 combines the data with bytes that depend only on the key, so one
         // set of them serves for every file.
         let mut stream = [0; decrypt::HEAD];

@@ -7,10 +7,10 @@
 
 use std::collections::HashSet;
 
-use apkscope::{Apk, Dex, dex::ids::StringIdx, zip::AndroidReader};
+use apkscope::{Apk, Dex, dex::ids::StringIdx};
 use rc4::{KeyInit, Rc4, StreamCipher};
 
-use crate::apk;
+use crate::apk::{self, DexFile};
 
 /// How many bytes are decrypted to rule out a wrong key. [`could_be_code`]
 /// compares at most 5, so 8 is an arbitrary round number above that. Below 5,
@@ -20,10 +20,10 @@ pub const HEAD: usize = 8;
 /// Returns every distinct string in the app's dex files that RC4 accepts as a
 /// key. Dex files that cannot be read are left out, because the `entry` section
 /// already reports them.
-pub fn keys(apk: &Apk<'_>) -> HashSet<String> {
+pub fn keys(apk: &Apk<'_>, dex_files: &[DexFile<'_>]) -> HashSet<String> {
     let mut keys = HashSet::new();
-    for entry in apk.dex_entries() {
-        let Ok(data) = apk::read(apk, &entry, AndroidReader::Extraction) else {
+    for file in dex_files {
+        let Ok(data) = file.read(apk) else {
             continue;
         };
         let Ok((dex, _)) = Dex::parse_with(&data, &apk::limits()) else {

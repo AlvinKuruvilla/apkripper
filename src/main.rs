@@ -113,19 +113,20 @@ fn report(data: &[u8], all: bool, directory: Option<&Path>) -> Result<(Vec<Secti
         Ok(document) => Manifest::new(document).context("parse AndroidManifest.xml"),
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
+    let dex_files = apk::dex_files(&apk);
     let mut payload;
     match parsed {
         Ok(parsed) => {
             sections.push(pkg::read(&parsed, &resources).section());
             sections.push(signer);
-            let entry = entry::read(&apk, &parsed, &resources);
+            let entry = entry::read(&apk, &dex_files, &parsed, &resources);
             sections.push(entry.section(all));
-            payload = payload::read(&apk, Some(&entry));
+            payload = payload::read(&apk, &dex_files, Some(&entry));
         }
         Err(e) => {
             sections.push(problem(&e));
             sections.push(signer);
-            payload = payload::read(&apk, None);
+            payload = payload::read(&apk, &dex_files, None);
         }
     }
 
