@@ -64,15 +64,22 @@ pub fn with_changed(copy_name: &str, file: &str, change: impl Fn(Vec<u8>) -> Vec
 pub fn with_added(copy_name: &str, names: &[&str]) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(copy_name);
     std::fs::copy(fixture("clean.apk"), &path).unwrap();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, &[][..])).collect();
+    add(&path, &files);
+    path
+}
+
+/// Adds files, each a name and its content, to the APK at `path`.
+pub fn add(path: &Path, files: &[(&str, &[u8])]) {
     let file = std::fs::File::options()
         .read(true)
         .write(true)
-        .open(&path)
+        .open(path)
         .unwrap();
     let mut apk = ZipWriter::new_append(file).unwrap();
-    for name in names {
+    for (name, content) in files {
         apk.start_file(*name, SimpleFileOptions::default()).unwrap();
+        apk.write_all(content).unwrap();
     }
     apk.finish().unwrap();
-    path
 }

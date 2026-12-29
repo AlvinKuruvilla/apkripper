@@ -26,6 +26,7 @@ use crate::safe::{Safe, is_escaped};
 const HEADING: Style = Style::new().bold();
 const LABEL: Style = Style::new().dimmed();
 const BAD: Style = AnsiColor::Red.on_default().bold();
+const GOOD: Style = AnsiColor::Green.on_default().bold();
 const PROBLEM: Style = AnsiColor::Yellow.on_default();
 /// Marks an escape, because the same characters could also be in the name.
 const ESCAPE: Style = AnsiColor::Magenta.on_default();
@@ -36,6 +37,8 @@ const INFALLIBLE: &str = "writing to a String cannot fail";
 pub struct Cell {
     text: String,
     style: Style,
+    /// The exact value of a number that `text` rounds.
+    number: Option<usize>,
 }
 
 impl Cell {
@@ -43,14 +46,33 @@ impl Cell {
         Cell {
             text: text.into(),
             style: Style::new(),
+            number: None,
+        }
+    }
+
+    /// A number that a screen shows rounded, as `text`. In an aligned column it
+    /// is aligned right. Piped output has the exact number, so that `sort -n`
+    /// works on it.
+    pub fn number(text: impl Into<String>, number: usize) -> Self {
+        Cell {
+            number: Some(number),
+            ..Cell::new(text)
         }
     }
 
     /// A value shown in red on a screen.
     pub fn bad(text: impl Into<String>) -> Self {
         Cell {
-            text: text.into(),
             style: BAD,
+            ..Cell::new(text)
+        }
+    }
+
+    /// A proven result, shown in green on a screen.
+    pub fn good(text: impl Into<String>) -> Self {
+        Cell {
+            style: GOOD,
+            ..Cell::new(text)
         }
     }
 
@@ -158,12 +180,19 @@ fn write_cells(out: &mut String, cells: &[Cell], indent: usize, widths: &[usize]
         if i > 0 {
             out.push_str("  ");
         }
-        cell.write(out);
-        // Padding after the last cell would only be trailing spaces.
-        if i + 1 < cells.len()
-            && let Some(width) = widths.get(i)
-        {
-            out.push_str(&" ".repeat(width - cell.width()));
+        let padding = match widths.get(i) {
+            Some(width) => " ".repeat(width.saturating_sub(cell.width())),
+            None => String::new(),
+        };
+        if cell.number.is_some() {
+            out.push_str(&padding);
+            cell.write(out);
+        } else {
+            cell.write(out);
+            // Padding after the last cell would only be trailing spaces.
+            if i + 1 < cells.len() {
+                out.push_str(&padding);
+            }
         }
     }
     out.push('\n');
@@ -215,8 +244,12 @@ pub fn plain(sections: &[Section]) -> String {
             line(&[&section.summary]);
         }
         for cells in lines {
-            let texts: Vec<_> = cells.iter().map(|cell| cell.text.as_str()).collect();
-            line(&texts);
+            let texts = cells.iter().map(|cell| match cell.number {
+                Some(number) => number.to_string(),
+                None => cell.text.clone(),
+            });
+            let texts: Vec<String> = texts.collect();
+            line(&texts.iter().map(String::as_str).collect::<Vec<_>>());
         }
     }
     out

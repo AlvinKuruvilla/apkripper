@@ -6,6 +6,7 @@
 mod apk;
 mod entry;
 mod output;
+mod payload;
 mod pkg;
 mod safe;
 mod signer;
@@ -97,11 +98,14 @@ fn report(data: &[u8], all: bool) -> Result<Vec<Section>> {
         Ok(parsed) => {
             sections.push(pkg::read(&parsed, &resources).section());
             sections.push(signer);
-            sections.push(entry::read(&apk, &parsed, &resources).section(all));
+            let entry = entry::read(&apk, &parsed, &resources);
+            sections.push(entry.section(all));
+            sections.push(payload::read(&apk, Some(&entry)).section(all));
         }
         Err(e) => {
             sections.push(problem(&e));
             sections.push(signer);
+            sections.push(payload::read(&apk, None).section(all));
         }
     }
 

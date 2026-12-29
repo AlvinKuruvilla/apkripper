@@ -1,0 +1,396 @@
+//! Files that hold code outside the usual places, or that could be hiding it.
+//!
+//! Android's class loader and linker check what a file contains and not what it
+//! is called, so a file's type comes from its content here. Names only mark the
+//! places where code is expected: the app's own dex files, `lib/<abi>/`, and the
+//! dex files of a nested zip. A valid dex among the app's own is listed only if
+//! a lot of data follows its end. Any other file is listed if it is:
+//!
+//! - a dex
+//! - an ELF file outside `lib/<abi>/`
+//! - a zip with an entry named like `classes.dex` or `classes2.dex`
+//! - a large zip that cannot be read, or one with a lot of data after its end
+//! - a large file of an unknown type that is as random as encrypted data
+//!
+//! # Trade-offs
+//!
+//! An encrypted file is listed because of how it looks, which proves nothing.
+//! Compressed data of a type missing from [`KNOWN`] looks the same. A payload
+//! that starts with the first bytes of a type in `KNOWN` is not listed.
+//!
+//! The names and sizes in a zip can be false, so no file is skipped because of
+//! them. This costs time. Reading stops once [`MAX_UNPACKED`] is exceeded. The
+//! report then gives the number of files left unread.
+
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
+
+use apkscope::{
+    Apk,
+    zip::{AndroidReader, Zip},
+};
+
+use crate::{
+    apk,
+    entry::{self, Entry},
+    output::{Body, Cell, Section},
+};
+
+/// The size in bytes from which these are listed: a file that looks encrypted,
+/// a zip that cannot be read, and data after the end of a zip or dex. In the
+/// packed samples that PLAN.md describes, the smallest confirmed payload has
+/// 200 KB. Machine learning models of up to 67 KB look encrypted too, so a much
+/// lower value would list those.
+const MIN_HIDDEN: usize = 100_000;
+
+/// Bits of information per byte from which data looks encrypted. The maximum
+/// is 8, and random data of `MIN_HIDDEN` bytes has more than 7.99. The value is
+/// arbitrary. A lower one lists more compressed files.
+const MIN_ENTROPY: f64 = 7.9;
+
+/// How many bytes are unpacked from one APK. Arbitrary, but far above the size
+/// of real apps. Without it, a small APK whose files all unpack to the limit
+/// for a single file could keep the tool busy for hours.
+const MAX_UNPACKED: usize = 4 << 30;
+
+/// First bytes of file types that can look encrypted because they are
+/// compressed.
+const KNOWN: [&[u8]; 18] = [
+    b"\x89PNG",
+    b"\xff\xd8\xff",
+    b"GIF8",
+    b"RIFF",
+    b"OggS",
+    b"ID3",
+    b"\xff\xfb",
+    b"\xff\xf3",
+    b"fLaC",
+    b"\x1a\x45\xdf\xa3",
+    b"wOF",
+    b"%PDF",
+    b"\x1f\x8b",
+    b"BZh",
+    b"\xfd7zXZ",
+    b"\x28\xb5\x2f\xfd",
+    b"7z\xbc\xaf",
+    b"pro\0",
+];
+
+pub struct Payload {
+    pub files: Vec<File>,
+    /// What could not be read.
+    pub problems: Vec<String>,
+    /// How many classes named in the manifest are in none of the app's own dex
+    /// files.
+    missing: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Dex,
+    Elf,
+    Apk,
+    Zip,
+    /// Unknown type and looks encrypted.
+    Encrypted,
+}
+
+pub struct File {
+    pub name: String,
+    pub size: usize,
+    pub kind: Kind,
+    /// How many of the missing classes the file defines.
+    pub defines: usize,
+    /// What is wrong with the file.
+    pub notes: Vec<String>,
+}
+
+/// The missing classes, in the form that [`entry::search`] takes.
+type Wanted = HashMap<String, Option<String>>;
+
+/// The kind of a [`File`], the number of missing classes it defines, and its
+/// notes.
+type Found = (Kind, usize, Vec<String>);
+
+/// Checks the files in `apk`. `entry` is `None` if the manifest is unreadable,
+/// so no file can then be matched to the missing classes.
+pub fn read(apk: &Apk<'_>, entry: Option<&Entry>) -> Payload {
+    let components = entry.map_or(&[][..], |entry| &entry.components);
+    let missing: Wanted = components
+        .iter()
+        .filter(|row| row.dex.is_none())
+        .map(|row| (entry::descriptor(&row.class), None))
+        .collect();
+    let zip = apk.zip();
+    let app_dex: HashSet<usize> = apk.dex_entries().map(|e| e.record_offset()).collect();
+    let libraries = apk.native_libraries().map(|lib| lib.entry.record_offset());
+    let libraries: HashSet<usize> = libraries.collect();
+
+    let mut files: Vec<File> = Vec::new();
+    let mut problems = Vec::new();
+    let mut unreadable = 0_usize;
+    let mut first_error = None;
+    let mut seen = HashSet::new();
+    let mut unpacked = 0_usize;
+    for (i, entry) in zip.entries().enumerate() {
+        if entry.is_dir() {
+            continue;
+        }
+        if unpacked > MAX_UNPACKED {
+            let left = zip.len() - i;
+            let limit = size(MAX_UNPACKED);
+            problems.push(format!("over {limit} unpacked; {left} files unread"));
+            break;
+        }
+        let data = match apk::read(apk, &entry, AndroidReader::Extraction) {
+            Ok(data) => data,
+            Err(e) => {
+                unreadable += 1;
+                first_error.get_or_insert_with(|| format!("{e:#}"));
+                continue;
+            }
+        };
+        unpacked = unpacked.saturating_add(data.len());
+
+        let at = entry.record_offset();
+        let found = if app_dex.contains(&at) && is_dex(&data) {
+            after_dex(&data)
+        } else if libraries.contains(&at) && data.starts_with(b"\x7fELF") {
+            None
+        } else {
+            classify(&data, &missing, &mut unpacked)
+        };
+        let Some((kind, defines, notes)) = found else {
+            continue;
+        };
+        let name = entry.name_str().into_owned();
+        // A zip can list the same file many times.
+        if seen.insert((name.clone(), data.len())) {
+            files.push(File {
+                name,
+                size: data.len(),
+                kind,
+                defines,
+                notes,
+            });
+        }
+    }
+    if let Some(error) = first_error {
+        problems.push(match unreadable {
+            1 => error,
+            count => format!("{count} files unreadable, first: {error}"),
+        });
+    }
+    files.sort_by_key(|file| Reverse((file.defines, file.size)));
+    Payload {
+        files,
+        problems,
+        missing: missing.len(),
+    }
+}
+
+fn classify(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Found> {
+    if is_dex(data) {
+        return Some((Kind::Dex, count_defined(&[data], missing), Vec::new()));
+    }
+    if data.starts_with(b"\x7fELF") {
+        return Some((Kind::Elf, 0, Vec::new()));
+    }
+    if data.starts_with(b"PK\x03\x04") {
+        return classify_zip(data, missing, unpacked);
+    }
+    // MP4 and similar files have their type at offset 4.
+    let known =
+        KNOWN.iter().any(|magic| data.starts_with(magic)) || data.get(4..8) == Some(b"ftyp");
+    (!known && data.len() >= MIN_HIDDEN && entropy(data) >= MIN_ENTROPY)
+        .then(|| (Kind::Encrypted, 0, Vec::new()))
+}
+
+fn classify_zip(data: &[u8], missing: &Wanted, unpacked: &mut usize) -> Option<Found> {
+    let Some((zip, end)) = open_zip(data) else {
+        let notes = vec!["cannot be read".into()];
+        return (data.len() >= MIN_HIDDEN).then_some((Kind::Zip, 0, notes));
+    };
+    let mut notes = Vec::new();
+    let mut dexes = Vec::new();
+    let mut has_dex_name = false;
+    for entry in zip.entries().filter(|e| is_dex_name(e.name())) {
+        has_dex_name = true;
+        if *unpacked > MAX_UNPACKED {
+            break;
+        }
+        let mut scratch = Vec::new();
+        let read = zip.read(&entry, &mut scratch, &apk::limits());
+        let content = read.map(|read| read.data.to_vec()).unwrap_or_default();
+        *unpacked = unpacked.saturating_add(content.len());
+        if is_dex(&content) {
+            dexes.push(content);
+        } else {
+            notes.push(format!("{} is not a dex", entry.name_str()));
+        }
+    }
+    let after = data.len() - end;
+    if after >= MIN_HIDDEN {
+        notes.push(format!("{} after the end", size(after)));
+    }
+    if !has_dex_name && notes.is_empty() {
+        return None;
+    }
+    let kind = match zip.by_name(b"AndroidManifest.xml") {
+        Some(_) => Kind::Apk,
+        None => Kind::Zip,
+    };
+    let dexes: Vec<&[u8]> = dexes.iter().map(Vec::as_slice).collect();
+    Some((kind, count_defined(&dexes, missing), notes))
+}
+
+/// Returns the zip at the start of `data` and the offset where it ends.
+///
+/// `Zip::parse` looks for the end record only in the last 64 KB. Some packers
+/// put megabytes of data after the record, so this searches the whole file.
+fn open_zip(data: &[u8]) -> Option<(Zip<'_>, usize)> {
+    const END: &[u8] = b"PK\x05\x06";
+    let mut rest = data;
+    // The signature can also occur by chance, but in random data only about once
+    // in 4 GB. Sixteen tries is arbitrary. Without a limit, a file full of
+    // signatures would be parsed once for each of them.
+    for _ in 0..16 {
+        let at = rest.windows(END.len()).rposition(|bytes| bytes == END)?;
+        if let Some(&[low, high]) = data.get(at + 20..at + 22) {
+            let end = at + 22 + usize::from(u16::from_le_bytes([low, high]));
+            let zip = data.get(..end).map(|zip| Zip::parse(zip, &apk::limits()));
+            if let Some(Ok(zip)) = zip
+                && !zip.is_empty()
+            {
+                return Some((zip, end));
+            }
+        }
+        rest = &data[..at];
+    }
+    None
+}
+
+/// Whether `name` is `classes.dex`, or the same with a number, as in
+/// `classes2.dex`.
+fn is_dex_name(name: &[u8]) -> bool {
+    let number = name
+        .strip_prefix(b"classes")
+        .and_then(|rest| rest.strip_suffix(b".dex"));
+    number.is_some_and(|number| number.iter().all(u8::is_ascii_digit))
+}
+
+fn is_dex(data: &[u8]) -> bool {
+    data.starts_with(b"dex\n") || data.starts_with(b"cdex")
+}
+
+/// Reports a lot of data after the end that a dex gives in its header.
+fn after_dex(data: &[u8]) -> Option<Found> {
+    if !data.starts_with(b"dex\n") {
+        return None;
+    }
+    let field = |at: usize| {
+        let bytes = data.get(at..at + 4)?;
+        let value = u32::from_le_bytes(bytes.try_into().expect("the range has 4 bytes"));
+        usize::try_from(value).ok()
+    };
+    // Since dex version 41, one file can hold several dex files. The header is
+    // then 120 bytes long and has the size of the whole file at offset 112.
+    let header_size = field(36)?;
+    let end = field(if header_size >= 120 { 112 } else { 32 })?;
+    let after = data.len().saturating_sub(end);
+    (after >= MIN_HIDDEN).then(|| {
+        let note = format!("{} after the end", size(after));
+        (Kind::Dex, 0, vec![note])
+    })
+}
+
+/// Returns how many of the missing classes `dexes` define together.
+fn count_defined(dexes: &[&[u8]], missing: &Wanted) -> usize {
+    if missing.is_empty() {
+        return 0;
+    }
+    let mut wanted = missing.clone();
+    for dex in dexes {
+        // A damaged dex still counts for the classes read before the error.
+        let _ = entry::search(dex, "", &mut wanted);
+    }
+    wanted.values().filter(|found| found.is_some()).count()
+}
+
+/// Returns the Shannon entropy of `data` in bits per byte.
+#[expect(clippy::cast_precision_loss, reason = "sizes stay far below 2^52")]
+fn entropy(data: &[u8]) -> f64 {
+    let mut counts = [0_usize; 256];
+    for &byte in data {
+        counts[usize::from(byte)] += 1;
+    }
+    let total = data.len() as f64;
+    let used = counts.into_iter().filter(|&count| count > 0);
+    let shares = used.map(|count| count as f64 / total);
+    -shares.map(|share| share * share.log2()).sum::<f64>()
+}
+
+/// Formats a number of bytes for a person, such as `2.1 MB`.
+#[expect(clippy::cast_precision_loss, reason = "sizes stay far below 2^52")]
+fn size(bytes: usize) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
+impl Payload {
+    /// Formats the files for the report. Unless `all` is set, several ELF files
+    /// share a row, because apps also ship ordinary programs and libraries
+    /// outside `lib/`.
+    pub fn section(&self, all: bool) -> Section {
+        let is_elf = |file: &&File| file.kind == Kind::Elf;
+        let elf_count = self.files.iter().filter(is_elf).count();
+        let share_elf = !all && elf_count > 1;
+
+        let shown = self.files.iter().filter(|file| !share_elf || !is_elf(file));
+        let mut rows: Vec<_> = shown.map(|file| self.cells(file)).collect();
+        if share_elf {
+            let total = self.files.iter().filter(is_elf).map(|file| file.size).sum();
+            rows.push(vec![
+                Cell::new("ELF"),
+                Cell::number(size(total), total),
+                Cell::new(format!("{elf_count} files, listed with --all")),
+            ]);
+        }
+        Section {
+            name: "payload",
+            summary: match self.files.len() {
+                0 => "none".into(),
+                1 => "1 file".into(),
+                count => format!("{count} files"),
+            },
+            body: Body::Rows { rows, aligned: 2 },
+            problems: self.problems.clone(),
+        }
+    }
+
+    fn cells(&self, file: &File) -> Vec<Cell> {
+        let mut cells = vec![
+            Cell::new(match file.kind {
+                Kind::Dex => "dex",
+                Kind::Elf => "ELF",
+                Kind::Apk => "APK",
+                Kind::Zip => "zip",
+                Kind::Encrypted => "looks encrypted",
+            }),
+            Cell::number(size(file.size), file.size),
+            Cell::new(&file.name),
+        ];
+        if file.defines > 0 {
+            let (defines, missing) = (file.defines, self.missing);
+            let text = format!("defines {defines} of {missing} missing classes");
+            cells.push(Cell::good(text));
+        }
+        cells.extend(file.notes.iter().map(Cell::new));
+        cells
+    }
+}

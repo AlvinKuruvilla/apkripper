@@ -395,7 +395,9 @@ fn locate(apk: &Apk<'_>, entry: &mut Entry) {
     }
 }
 
-fn search(data: &[u8], name: &str, wanted: &mut HashMap<String, Option<String>>) -> Result<()> {
+/// Sets each class in `wanted` that the dex in `data` defines to `name`, unless
+/// it is already set.
+pub fn search(data: &[u8], name: &str, wanted: &mut HashMap<String, Option<String>>) -> Result<()> {
     let (dex, _) = Dex::parse_with(data, &apk::limits()).context("parse the header")?;
     // A valid dex stores each class name once, so all names together are
     // shorter than the file. A damaged class list can point every class at the
@@ -419,6 +421,6 @@ fn search(data: &[u8], name: &str, wanted: &mut HashMap<String, Option<String>>)
 }
 
 /// The name of a class inside a dex: `com.example.Main` is `Lcom/example/Main;`.
-fn descriptor(class: &str) -> String {
+pub fn descriptor(class: &str) -> String {
     format!("L{};", class.replace('.', "/"))
 }

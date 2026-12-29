@@ -25,6 +25,8 @@ signer
 entry    1 component
   classes.dex  launcher  android.appsecurity.cts.tinyapp.MainActivity
 
+payload  none
+
 tamper   none
 "
     );
@@ -38,6 +40,7 @@ fn each_line_names_its_section_when_piped() {
 pkg\tandroid.appsecurity.cts.tinyapp\t\"Tiny App for CTS\"\t1.0 (10)\tsdk min 23, target 23
 signer\tnone
 entry\tclasses.dex\tlauncher\tandroid.appsecurity.cts.tinyapp.MainActivity
+payload\tnone
 tamper\tnone
 "
     );
